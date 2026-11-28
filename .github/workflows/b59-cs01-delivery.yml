@@ -1,0 +1,52 @@
+name: YC b59 CS-01 final delivery gate
+on:
+  push:
+    branches: [build/b59-cs01]
+    paths: ['.github/workflows/b59-cs01-delivery.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: write
+jobs:
+  deliver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    steps:
+      - name: Cancel superseded CS-01 candidate before publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          old=46185902663
+          state="$(gh api repos/$GITHUB_REPOSITORY/actions/runs/$old)"
+          test "$(jq -r .head_branch <<< "$state")" = 'build/b59-cs01'
+          test "$(jq -r .head_sha <<< "$state")" = 'dd5beae6aa3d48b9e15feeefe7defcebb0912b94'
+          if [ "$(jq -r .status <<< "$state")" != completed ]; then
+            gh api --method POST repos/$GITHUB_REPOSITORY/actions/runs/$old/cancel --silent
+            echo 'Superseded candidate cancelled.'
+          else
+            echo "Superseded candidate conclusion: $(jq -r .conclusion <<< "$state")"
+          fi
+      - name: Await exact final CS-01 source run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          final=46186158311
+          state="$(gh api repos/$GITHUB_REPOSITORY/actions/runs/$final)"
+          test "$(jq -r .head_sha <<< "$state")" = '1b9a190f9e2d343dd53d5f8b0559a3f8e5efbcb2'
+          gh run watch "$final" --repo "$GITHUB_REPOSITORY" --exit-status --interval 15
+          tag="candidate-ios-b59-cs01-run-$final"
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -Fx 'SFI-b59-1.14.6-LX37-portable.ipa'
+      - name: Dispatch independent private signing and OTA
+        env:
+          GH_TOKEN: ${{ secrets.OTA_DISPATCH_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::OTA dispatch token not configured; private discovery fallback remains enabled."
+            exit 0
+          fi
+          tag="candidate-ios-b59-cs01-run-46186158311"
+          jq -n --arg tag "$tag" '{ref:"main",inputs:{release_tag:$tag,recipient:"auto",publish_ota:true}}' |
+            gh api --method POST repos/eliassmail-dotcom/yfvlconf/actions/workflows/ios-zsign-delivery.yml/dispatches --input -
