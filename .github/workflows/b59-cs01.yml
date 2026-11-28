@@ -4,11 +4,14 @@ on:
     branches: [build/b59-cs01]
     paths: ['.github/workflows/b59-cs01.yml']
   workflow_dispatch:
+concurrency:
+  group: yc-b59-cs01-final
+  cancel-in-progress: true
 permissions:
   contents: read
   actions: read
 env:
-  APPLE_SHA: 10f6c4f7e02e373e20bd78d2e43c5ad28d313bda
+  APPLE_SHA: 9b44a4c3cb134068535aae3b4569b134aa3ecd02
   CORE_FRAMEWORK_RUN: "46141980394"
   CORE_GATE_RUN: "46142507622"
   CORE_TREE: b5738364d8b1abe61793567aa8f970cb07155363
@@ -16,7 +19,27 @@ env:
   B54_CORE_SHA: 048ec0280668bf2c311bc36888862273c3da429c
   LOCAL_GENERATOR_SHA: 660b917f48d7b96cd029699e8d73a2091574a333
 jobs:
+  supersede:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Cancel only superseded CS-01 runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for id in 46186158311 46186262295; do
+            state="$(gh api repos/$GITHUB_REPOSITORY/actions/runs/$id)"
+            test "$(jq -r .head_branch <<< "$state")" = 'build/b59-cs01'
+            if [ "$(jq -r .status <<< "$state")" != completed ]; then
+              gh api --method POST repos/$GITHUB_REPOSITORY/actions/runs/$id/cancel --silent
+              echo "Cancelled superseded run $id"
+            fi
+          done
   build:
+    needs: supersede
     runs-on: xcode-27
     timeout-minutes: 60
     steps:
@@ -141,3 +164,18 @@ jobs:
             b59-signing-tools.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --prerelease --title "SFI 1.14.9 b59 — Config Studio CS-01" \
             --notes "Local compiler stage 1 from pinned cloud alpha.61 $LOCAL_GENERATOR_SHA; Apple $APPLE_SHA; reused verified b54 iOS Libbox run $CORE_FRAMEWORK_RUN / tree $CORE_TREE; Node parity, XCTest and package preflight passed. CS-01 subscription catalog, persisted classification and node policy; B58 TUN reuse retained, core unchanged. No change to Yandex Function. Physical signed-device acceptance pending."
+
+      - name: Notify independent private OTA delivery
+        env:
+          GH_TOKEN: ${{ secrets.OTA_DISPATCH_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "Private OTA dispatch token not configured; hourly private discovery is the fallback."
+            exit 0
+          fi
+          tag="candidate-ios-b59-cs01-run-$GITHUB_RUN_ID"
+          if ! jq -n --arg tag "$tag" '{ref:"main",inputs:{release_tag:$tag,recipient:"auto",publish_ota:true}}' |
+            gh api --method POST repos/eliassmail-dotcom/yfvlconf/actions/workflows/ios-zsign-delivery.yml/dispatches --input - >/dev/null; then
+            echo "::warning::Private OTA dispatch failed; private discovery can retry. Portable release remains valid."
+          fi
