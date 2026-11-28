@@ -80,11 +80,11 @@ jobs:
           s=p.read_text()
           old='CURRENT_PROJECT_VERSION = 51;'
           assert s.count(old)>=10
-          p.write_text(s.replace(old,'CURRENT_PROJECT_VERSION = 58;'))
+          p.write_text(s.replace(old,'CURRENT_PROJECT_VERSION = 59;'))
           p=Path('scripts/build_b51_ios.sh')
           s=p.read_text()
           assert s.count('build=51')==1 and s.count('--build 51')==2
-          s=s.replace('build=51','build=58').replace('--build 51','--build 58')
+          s=s.replace('build=51','build=59').replace('--build 51','--build 59')
           s=s.replace('SFI-b51-LX37-','SFI-b59-1.14.6-LX37-').replace('b51-signing-tools.zip','b59-signing-tools.zip')
           s=s.replace("'VPNStartupWaitPolicyTests']", "'VPNStartupWaitPolicyTests', 'LocalGeneratorEngineTests', 'IOSOTAUpdateTests', 'TUNSettingsReuseTests', 'CS01CatalogTests']")
           assert s.count('coreVersion="LX.37"')==1
