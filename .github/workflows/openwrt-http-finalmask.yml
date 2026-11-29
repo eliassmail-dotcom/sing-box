@@ -1,0 +1,29 @@
+name: OpenWrt pinned core HTTP TLS mask checks
+on:
+  push:
+    branches: [test/openwrt-finalmask-http]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: xvcore-openwrt-lean-upx
+          run-id: 46293886512
+          github-token: ${{ github.token }}
+          path: packed
+      - name: Verify original binary and run offline wire tests
+        run: |
+          set -eux
+          (cd packed && sha256sum -c SHA256SUMS)
+          echo '1be6372dd69e40ec8fbf4e29b580bc29ba2bc6796e9fccfd4c6d331f192ad364  packed/sing-box' | sha256sum -c -
+          chmod +x packed/sing-box
+          sudo apt-get update -qq
+          sudo apt-get install -y qemu-user
+          qemu-aarch64 packed/sing-box version
+          python3 tests/openwrt-http-finalmask.py
