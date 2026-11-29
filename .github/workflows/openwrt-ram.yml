@@ -1,0 +1,63 @@
+name: OpenWrt RAM experiment R05
+on:
+  push:
+    branches: [experiment/openwrt-ram-r05]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      GOTOOLCHAIN: local
+      CGO_ENABLED: "0"
+      TAGS: with_quic,with_utls,with_clash_api,badlinkname,tfogo_checklinkname0,with_xhttp,with_lx_chain
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 1.26.10
+          cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: xvcore-openwrt-lean-upx
+          run-id: 46293886512
+          github-token: ${{ github.token }}
+          path: packed
+      - uses: actions/download-artifact@v4
+        with:
+          name: openwrt-lean-size-experiment
+          run-id: 46293235437
+          github-token: ${{ github.token }}
+          path: lean
+      - name: Build experimental narrow static binary
+        run: |
+          set -eux
+          (cd packed && sha256sum -c SHA256SUMS)
+          (cd lean && sha256sum -c SHA256SUMS)
+          echo '1be6372dd69e40ec8fbf4e29b580bc29ba2bc6796e9fccfd4c6d331f192ad364  packed/sing-box' | sha256sum -c -
+          git submodule update --init --recursive submodules/utls submodules/wireguard-go submodules/sing-tun submodules/gvisor
+          python3 openwrt-ram/build.py
+          mkdir dist
+          GOOS=linux GOARCH=arm64 GOARM64=v8.0 go build -trimpath -tags "$TAGS" -ldflags "-X github.com/sagernet/sing-box/constant.Version=1.14.4-lx.38-openwrt-ram-experiment -checklinkname=0 -s -w -buildid=" -o dist/xvcore-narrow ./cmd/openwrt-ram-experiment
+          cp packed/sing-box dist/xvcore-original-upx
+          cp lean/sing-box-lean dist/xvcore-original-unpacked
+          chmod +x dist/xvcore-*
+          for b in dist/xvcore-*; do
+            readelf -h "$b" | grep AArch64
+            if readelf -l "$b" | grep -q INTERP; then exit 1; fi
+            stat -c '%n %s' "$b"
+          done | tee dist/SIZES.txt
+          printf 'baseline=08282a90fd32fc88f1516aef3f949e52603ed768\ncommit=%s\ntags=%s\n' "$(git rev-parse HEAD)" "$TAGS" > dist/BUILD-MANIFEST.txt
+      - name: Offline ARM64 configuration and fixed-leaf checks
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y qemu-user
+          python3 openwrt-ram/fixture.py qemu dist/xvcore-original-upx dist/xvcore-original-unpacked dist/xvcore-narrow
+          (cd dist && sha256sum xvcore-* SIZES.txt BUILD-MANIFEST.txt > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xvcore-openwrt-ram-experiment
+          path: dist/
+          if-no-files-found: error
