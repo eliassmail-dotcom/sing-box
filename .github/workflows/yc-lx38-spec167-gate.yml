@@ -162,27 +162,8 @@ jobs:
           git diff --exit-code
       - name: Benchmark rule match counters
         shell: bash
-        run: go test -run '^
-        shell: bash
         run: |
-          set -euo pipefail
-          .github/patch_go_for_ios.sh
-          make lib_install
-          export PATH="$PATH:$(go env GOPATH)/bin"
-          go run ./cmd/internal/build_libbox -target apple -platform ios/arm64,iossimulator/arm64
-          test -s Libbox.xcframework/ios-arm64/Libbox.framework/Libbox
-          mkdir -p dist
-          ditto -c -k --sequesterRsrc --keepParent Libbox.xcframework dist/Libbox.xcframework.zip
-          cp "$RUNNER_TEMP/ios-core-tree.txt" dist/
-          printf '%s\n' "$SYNC_COMMIT" > dist/upstream-sync-commit.txt
-          printf '%s\n' "$GITHUB_SHA" > dist/source-commit.txt
-          (cd dist && shasum -a 256 Libbox.xcframework.zip > SHA256SUMS)
-      - uses: actions/upload-artifact@v4
-        with:
-          name: lx38-ios-libbox
-          path: dist/
-          if-no-files-found: error
-          retention-days: 7 -bench Rule -benchmem -tags "$APPLE_TAGS" ./route/ ./dns/
+          go test -run '^$' -bench Rule -benchmem -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./route/ ./dns/
       - name: Build device and simulator Libbox
         shell: bash
         run: |
