@@ -11,7 +11,7 @@ permissions:
   contents: read
   actions: read
 env:
-  APPLE_SHA: 86f83759169ad5d04b64b279856ae97509617196
+  APPLE_SHA: d1dcd28e421e680a1d843f75f5e403d28f65b095
   CORE_FRAMEWORK_RUN: "46141980394"
   CORE_GATE_RUN: "46142507622"
   CORE_TREE: b5738364d8b1abe61793567aa8f970cb07155363
@@ -166,7 +166,7 @@ jobs:
             SFI-b63-1.14.6-LX37-unsigned.ipa SFI-b63-1.14.6-LX37-portable.ipa \
             b63-signing-tools.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --prerelease --title "SFI 1.14.9 b63 — Config Studio CS-01.1" \
-            --notes "Local compiler stage 1 from pinned cloud alpha.61 $LOCAL_GENERATOR_SHA; Apple $APPLE_SHA; reused verified b54 iOS Libbox run $CORE_FRAMEWORK_RUN / tree $CORE_TREE; Node parity, XCTest and package preflight passed. CS-01.1 display names, Base without W/R/T, inherited Gemini criteria without bare numbers; preserves B62 T and connection identity. No change to Yandex Function. Physical signed-device acceptance pending."
+            --notes "Local compiler stage 1 from pinned cloud alpha.61 $LOCAL_GENERATOR_SHA; Apple $APPLE_SHA; reused verified b54 iOS Libbox run $CORE_FRAMEWORK_RUN / tree $CORE_TREE; Node parity, XCTest and package preflight passed. CS-01.1 display names, Base without W/R/T, inherited Gemini criteria without bare numbers; editable default exclusions, category-specific counters and catalog action navigation; preserves B62 T and connection identity. No change to Yandex Function. Physical signed-device acceptance pending."
       - name: Request the enrolled personal OTA build
         env:
           GH_TOKEN: ${{ secrets.OTA_DISPATCH_TOKEN }}
