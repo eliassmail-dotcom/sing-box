@@ -120,9 +120,45 @@ jobs:
           Path('scripts/build_b66_ios.sh').write_text(s)
           PY
           bash -n scripts/build_b66_ios.sh
+      - name: Resolve pinned Swift packages with authenticated retry
+        working-directory: apple
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/SourcePackages
+          basic="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::$basic"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $basic"
+          for attempt in 1 2 3; do
+            if xcodebuild -resolvePackageDependencies -scheme SFI -clonedSourcePackagesDirPath "$PWD/build/SourcePackages" -scmProvider system; then exit 0; fi
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep "$((attempt * 10))"
+          done
       - name: XCTest, archive and inspect b66 IPA
         working-directory: apple
-        run: bash scripts/build_b66_ios.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          basic="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::$basic"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $basic"
+          if bash scripts/build_b66_ios.sh; then exit 0; fi
+          # Only retry a known simulator infrastructure failure, never a failed assertion.
+          if [ -d build/B51.xcresult ] && xcrun xcresulttool get test-results summary --path build/B51.xcresult --format json > /tmp/b66-test-summary.json &&
+            python3 -c 'import json; d=json.load(open("/tmp/b66-test-summary.json")); assert d.get("passedTests")==0 and d.get("failedTests")==1 and any("test runner hung before establishing connection" in f.get("failureText","").lower() for f in d.get("testFailures",[]))'; then
+            echo "::warning::Simulator startup connection failure; retrying once."
+            mv build/B51.xcresult /tmp/b66-infra-failure.xcresult
+            xcrun simctl shutdown all || true
+            bash scripts/build_b66_ios.sh
+          else
+            exit 1
+          fi
       - name: Print simulator failure evidence
         if: failure()
         working-directory: apple
