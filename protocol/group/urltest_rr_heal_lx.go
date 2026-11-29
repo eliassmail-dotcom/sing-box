@@ -289,7 +289,7 @@ func (h *rrHeal) epoch() int64 {
 // from its own moment. The round in flight is aborted, the pause is lifted and its
 // step goes back to the base (W3, L3); o stays.
 func (h *rrHeal) freeze() {
-	end := rrClock(time.Now().Add(rrHealFreeze))
+	end := rrClock(rrNow().Add(rrHealFreeze))
 	for {
 		old := h.epochEnd.Load()
 		if old >= end || h.epochEnd.CompareAndSwap(old, end) {
@@ -352,7 +352,7 @@ func (h *rrHeal) counts(start time.Time) bool {
 
 // frozen reports whether now < E (N0).
 func (h *rrHeal) frozen() bool {
-	return rrClock(time.Now()) < h.epochEnd.Load()
+	return rrClock(rrNow()) < h.epochEnd.Load()
 }
 
 // aborted reports whether the round running on ctx has to stop: the group closed
@@ -540,7 +540,7 @@ func (s *URLTest) rrHealRetry(ctx context.Context, network string, failed adapte
 		return rrRetried{}, false // a delay measurement shows the node as it is
 	}
 	b := s.balancer
-	b.rrClockLook(time.Now()) // N3 before the rules
+	b.rrClockLook(rrNow()) // N3 before the rules
 	if errors.Is(ctx.Err(), context.Canceled) || !struck && errors.Is(dialErr, context.Canceled) {
 		return rrRetried{}, false // CANCEL: nothing follows
 	}
@@ -585,7 +585,7 @@ func (s *URLTest) rrHealRetry(ctx context.Context, network string, failed adapte
 	if err != nil {
 		return rrRetried{}, false
 	}
-	retryStart := time.Now()
+	retryStart := rrNow()
 	retryCtx, dial := s.rrTrackDial(rrMarkDial(leafCtx), b.trackOf(retry.Tag()), retry, dialer, rrClock(retryStart), !tcp)
 	if err = open(retryCtx, dialer); err != nil {
 		s.logger.DebugContext(ctx, "round_robin retry via ", retry.Tag(), " failed: ", err)
@@ -612,7 +612,7 @@ func (s *URLTest) rrHealRetry(ctx context.Context, network string, failed adapte
 // as soft for the retry as for the pick (§4.3).
 func (s *URLTest) rrRetryTarget(slots []slot, failedSlot int, failed string, network string) adapter.Outbound {
 	b := s.balancer
-	now, epoch := rrClock(time.Now()), b.heal.epoch()
+	now, epoch := rrClock(rrNow()), b.heal.epoch()
 	n := len(slots)
 	var suspected adapter.Outbound
 	for step := 1; step <= n; step++ {
@@ -646,7 +646,7 @@ func (s *URLTest) rrOpenFailed(member adapter.Outbound, picked rrPick, class rrC
 	if t == nil {
 		return nil
 	}
-	a, now := rrClock(picked.start), rrClock(time.Now())
+	a, now := rrClock(picked.start), rrClock(rrNow())
 	eligible := tcp && !picked.detour && !retry
 	switch class {
 	case rrLocal:
@@ -765,9 +765,9 @@ func rrProbeTimeout() time.Duration {
 // reserved physical place until its URLTest call actually returns, including
 // losers that are still unwinding after first success or cancellation.
 func (g *URLTestGroup) rrProbeNode(ctx context.Context, member adapter.Outbound, leafTag string, links []string, release func(int)) (result rrProbe) {
-	result = rrProbe{member: member.Tag(), leaf: leafTag, started: time.Now()}
+	result = rrProbe{member: member.Tag(), leaf: leafTag, started: rrNow()}
 	defer func() {
-		result.ended = time.Now()
+		result.ended = rrNow()
 		if g.balancer != nil {
 			g.balancer.rrClockLook(result.ended)
 		}
@@ -810,7 +810,7 @@ func (g *URLTestGroup) rrProbeNode(ctx context.Context, member adapter.Outbound,
 // rrStore writes the answer of a probe to history (D3).
 func (g *URLTestGroup) rrStore(probe rrProbe) {
 	if probe.answered {
-		g.history.StoreURLTestHistory(probe.leaf, &adapter.URLTestHistory{Time: time.Now(), Delay: probe.delay})
+		g.history.StoreURLTestHistory(probe.leaf, &adapter.URLTestHistory{Time: rrNow(), Delay: probe.delay})
 	}
 }
 
@@ -820,7 +820,7 @@ func (g *URLTestGroup) rrStore(probe rrProbe) {
 // group is free and the pause is over (or the right xr of W5 is open); it reports
 // whether it did. Only a soft sign on a pool node asks for the check (§4.2).
 func (s *URLTest) rrStartRound(round func()) bool {
-	if !s.balancer.heal.beginRound(time.Now()) {
+	if !s.balancer.heal.beginRound(rrNow()) {
 		return false
 	}
 	go round()
@@ -840,7 +840,7 @@ func (s *URLTest) rrStartSearch() bool {
 // asks for it (D4), else the search when a slot is empty; with no reason the right
 // waits for one until the end of the pause.
 func (s *URLTest) rrExtraRound() {
-	now, epoch := rrClock(time.Now()), s.balancer.heal.epoch()
+	now, epoch := rrClock(rrNow()), s.balancer.heal.epoch()
 	for _, entry := range s.balancer.slotsSnapshot() {
 		if entry.track != nil && entry.track.wantCheck.Load() && entry.track.suspected(now, epoch) {
 			s.rrStartRound(s.rrHealCheck)
@@ -1018,7 +1018,7 @@ func (c *rrCheck) launchAll(role rrCheckRole, first int, nodes []adapter.Outboun
 		c.request((end-start)*places, func() {
 			for i := start; i < end; i++ {
 				if role == rrRoleFirst {
-					c.nodes[first+i].firstAt = time.Now()
+					c.nodes[first+i].firstAt = rrNow()
 				}
 				c.launch(role, first+i, nodes[i], c.x, batch)
 			}
@@ -1161,7 +1161,7 @@ func (c *rrCheck) found(node adapter.Outbound) {
 	if c.control != nil || c.refill {
 		return
 	}
-	c.control, c.b0 = node, time.Now()
+	c.control, c.b0 = node, rrNow()
 	var nodes []int
 	for i := range c.pool {
 		if !c.nodes[i].answered {
@@ -1190,7 +1190,7 @@ func (c *rrCheck) found(node adapter.Outbound) {
 // probe ended with no ANSWER or flew H; a node that answered meanwhile gets none
 // and gives its place back.
 func (c *rrCheck) startDecisive() {
-	now := time.Now()
+	now := rrNow()
 	kept := c.waiting[:0]
 	for _, i := range c.waiting {
 		switch {
@@ -1219,7 +1219,7 @@ func (c *rrCheck) partDone(index int) {
 	}
 	c.reserved -= max(1, c.places)
 	if part.missed {
-		c.launch(rrRoleAfter, index, c.control, time.Now(), -1)
+		c.launch(rrRoleAfter, index, c.control, rrNow(), -1)
 	} else {
 		c.queue.release(max(1, c.places))
 	}
@@ -1251,11 +1251,11 @@ func (s *URLTest) rrHealRound(round func(c *rrCheck)) {
 	ctx, cancel := context.WithCancel(s.group.ctx)
 	heal.running(cancel)
 	slots := s.balancer.slotsSnapshot()
-	c := &rrCheck{s: s, ctx: ctx, queue: s.group.rrQueue(), x: time.Now(), size: len(slots), seen: make(map[string]bool), places: s.group.rrProbePlaces()}
+	c := &rrCheck{s: s, ctx: ctx, queue: s.group.rrQueue(), x: rrNow(), size: len(slots), seen: make(map[string]bool), places: s.group.rrProbePlaces()}
 	defer func() {
 		cancel()
 		c.settle()
-		heal.endRound(time.Now(), c.launched > 0, c.anyAnswer, s.rrLap())
+		heal.endRound(rrNow(), c.launched > 0, c.anyAnswer, s.rrLap())
 	}()
 	if heal.aborted(ctx) {
 		return

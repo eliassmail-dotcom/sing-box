@@ -209,13 +209,13 @@ func (q *rrQueue) probeReserved(ctx context.Context, key rrFlightKey, from time.
 	for {
 		if ctx.Err() != nil {
 			unused()
-			return rrProbe{err: ctx.Err(), started: time.Now(), ended: time.Now()}
+			return rrProbe{err: ctx.Err(), started: rrNow(), ended: rrNow()}
 		}
 		q.access.Lock()
 		flight := q.flights[key]
 		if flight == nil {
 			probeCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-			flight = &rrFlight{key: key, started: time.Now(), done: make(chan struct{}), waiters: 1, cancel: cancel}
+			flight = &rrFlight{key: key, started: rrNow(), done: make(chan struct{}), waiters: 1, cancel: cancel}
 			q.flights[key] = flight
 			q.access.Unlock()
 			go func() {
@@ -242,7 +242,7 @@ func (q *rrQueue) probeReserved(ctx context.Context, key rrFlightKey, from time.
 		case <-flight.done:
 		case <-ctx.Done():
 			unused()
-			return rrProbe{err: ctx.Err(), started: time.Now(), ended: time.Now()}
+			return rrProbe{err: ctx.Err(), started: rrNow(), ended: rrNow()}
 		}
 	}
 }
@@ -264,7 +264,7 @@ func (q *rrQueue) wait(ctx context.Context, flight *rrFlight) rrProbe {
 		}
 	}
 	q.access.Unlock()
-	return rrProbe{err: ctx.Err(), started: time.Now(), ended: time.Now()}
+	return rrProbe{err: ctx.Err(), started: rrNow(), ended: rrNow()}
 }
 
 // rrQueue returns the queue of the core instance of the group.
@@ -303,7 +303,7 @@ func (g *URLTestGroup) rrProbePlaces() int {
 func (g *URLTestGroup) rrSelfProbe(ctx context.Context, member adapter.Outbound, from time.Time, alone bool) rrProbe {
 	queue := g.rrQueue()
 	if !queue.acquire(ctx, &g.balancer.heal.queue, g.rrProbePlaces()) {
-		return rrProbe{err: context.Canceled, started: time.Now(), ended: time.Now()}
+		return rrProbe{err: context.Canceled, started: rrNow(), ended: rrNow()}
 	}
 	return g.rrSelfProbeReserved(ctx, member, from, alone)
 }
@@ -314,7 +314,7 @@ func (g *URLTestGroup) rrSelfProbeReserved(ctx context.Context, member adapter.O
 	unused := func() { queue.release(len(links)) }
 	if ctx.Err() != nil || g.balancer != nil && g.balancer.heal.frozen() {
 		unused()
-		return rrProbe{err: context.Canceled, started: time.Now(), ended: time.Now()}
+		return rrProbe{err: context.Canceled, started: rrNow(), ended: rrNow()}
 	}
 	leaf := RealTag(member, N.NetworkTCP)
 	run := func(ctx context.Context) rrProbe {
@@ -327,7 +327,7 @@ func (g *URLTestGroup) rrSelfProbeReserved(ctx context.Context, member adapter.O
 		result = queue.probeReserved(ctx, rrFlightKey{leaf: leaf, link: rrEndpointKey(links)}, from, run, unused)
 		result.member, result.leaf = member.Tag(), leaf
 		if g.balancer != nil {
-			g.balancer.rrClockLook(time.Now())
+			g.balancer.rrClockLook(rrNow())
 		}
 	}
 	if g.balancer != nil && result.leaf != "" && !result.answered && !result.cancelled() && g.balancer.heal.counts(result.started) {
