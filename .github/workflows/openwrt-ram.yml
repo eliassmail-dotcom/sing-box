@@ -61,3 +61,23 @@ jobs:
           name: xvcore-openwrt-ram-experiment
           path: dist/
           if-no-files-found: error
+  native-memory:
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: xvcore-openwrt-ram-experiment
+          path: dist
+      - name: Native ARM64 synthetic memory comparison
+        run: |
+          set -eux
+          (cd dist && sha256sum -c SHA256SUMS)
+          chmod +x dist/xvcore-*
+          python3 openwrt-ram/benchmark.py memory dist/xvcore-original-upx dist/xvcore-original-unpacked dist/xvcore-narrow
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xvcore-native-arm64-memory-results
+          path: memory/
+          if-no-files-found: error
