@@ -151,7 +151,7 @@ jobs:
             b60-signing-tools.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --prerelease --title "SFI 1.14.9 b60 — VPN activation and recovery" \
             --notes "Local compiler stage 1 from pinned cloud alpha.61 $LOCAL_GENERATOR_SHA; Apple $APPLE_SHA; reused verified b54 iOS Libbox run $CORE_FRAMEWORK_RUN / tree $CORE_TREE; Node parity, XCTest and package preflight passed. Tracks short Network Extension transitions, presents the final start outcome, and saves widget options in the successful provider. Includes the CS-01 client and B58 TUN reuse. No change to Yandex Function. Physical signed-device acceptance pending."
-      - name: Request the enrolled personal OTA build
+      - name: Notify enrolled private OTA channels
         env:
           GH_TOKEN: ${{ secrets.OTA_DISPATCH_TOKEN }}
         run: |
@@ -161,7 +161,7 @@ jobs:
             exit 0
           fi
           tag="candidate-ios-b60-vpn-first-start-run-$GITHUB_RUN_ID"
-          if ! jq -n --arg tag "$tag" '{ref:"main",inputs:{release_tag:$tag,recipient:"ios-sign-personal",publish_ota:true}}' |
+          if ! jq -n --arg tag "$tag" '{ref:"main",inputs:{release_tag:$tag,recipient:"auto",publish_ota:true}}' |
             gh api --method POST repos/eliassmail-dotcom/yfvlconf/actions/workflows/ios-zsign-delivery.yml/dispatches --input - >/dev/null; then
             echo "::warning::Private OTA dispatch failed; private discovery can retry. Portable release remains valid."
           fi
