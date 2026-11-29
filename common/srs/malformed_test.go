@@ -51,3 +51,23 @@ func TestReadMalformed(t *testing.T) {
 		})
 	}
 }
+
+func TestReadRequiresCompleteZlibStream(t *testing.T) {
+	t.Parallel()
+	// One empty default rule: count, kind, final marker, invert flag.
+	body := []byte{1, 0, ruleItemFinal, 0}
+	valid := craftRuleSet(body)
+	_, err := Read(bytes.NewReader(valid), false)
+	require.NoError(t, err)
+
+	for n := 1; n <= 4; n++ {
+		_, err := Read(bytes.NewReader(valid[:len(valid)-n]), false)
+		require.Error(t, err, "truncated checksum by %d bytes", n)
+	}
+	badChecksum := bytes.Clone(valid)
+	badChecksum[len(badChecksum)-1] ^= 1
+	_, err = Read(bytes.NewReader(badChecksum), false)
+	require.Error(t, err)
+	_, err = Read(bytes.NewReader(craftRuleSet(append(body, 0))), false)
+	require.Error(t, err)
+}

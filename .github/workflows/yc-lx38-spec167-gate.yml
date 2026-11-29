@@ -3,6 +3,9 @@ on:
   push:
     branches: [integration/yc-lx38-spec167-20261129]
   workflow_dispatch:
+concurrency:
+  group: yc-lx38-spec167-gate
+  cancel-in-progress: true
 permissions:
   contents: read
   actions: read
@@ -43,7 +46,7 @@ jobs:
         run: |
           set -euo pipefail
           go build -ldflags '-checklinkname=0' -tags "$LX_TAGS" ./...
-          go test -race -count=1 -timeout=12m -ldflags '-checklinkname=0' -tags "$LX_TAGS" ./common/dialer/ ./common/urltest/ ./common/tls/... ./common/badtls/... ./common/ktls/... ./option/ ./route/... ./protocol/group/... ./protocol/vless/ ./protocol/chain/... ./transport/v2rayxhttp/... ./common/finalmask/... ./experimental/libbox/... ./service/oomkiller/... ./common/lxtrace/... ./dns/ ./daemon/ ./protocol/http/... ./protocol/mixed/...
+          go test -race -count=1 -timeout=12m -ldflags '-checklinkname=0' -tags "$LX_TAGS" ./common/dialer/ ./common/urltest/ ./common/tls/... ./common/badtls/... ./common/ktls/... ./option/ ./route/... ./protocol/group/... ./protocol/vless/ ./protocol/chain/... ./transport/v2rayxhttp/... ./common/finalmask/... ./experimental/libbox/... ./service/oomkiller/... ./common/lxtrace/... ./common/srs/... ./dns/ ./daemon/ ./protocol/http/... ./protocol/mixed/...
           # The reviewed b50 gate also runs encryption separately: sing-vmess Vision
           # uses unsafe pointer reconstruction which triggers checkptr under -race.
           # Keep the full encryption test suite in the normal production mode.
@@ -158,7 +161,7 @@ jobs:
           ruby -ryaml -e 'print YAML.load_file(ARGV[0]).fetch("jobs").fetch("build").fetch("steps").find { |s| s["name"] == "Isolate upstream UDP test fixture from asynchronous pool repair" }.fetch("run")' "$RUNNER_TEMP/b50.yaml" > "$RUNNER_TEMP/udp-fixture.sh"
           # LX.38 incorporates the pool repair isolation in source; do not apply it twice.
           grep -q 'heal.holdRound()' protocol/group/urltest_rr_udp_lx_test.go
-          go test -race -count=1 -timeout=12m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./common/dialer/ ./common/urltest/ ./common/tls/... ./option/ ./route/... ./protocol/group/... ./protocol/vless/ ./protocol/chain/ ./transport/v2rayxhttp/ ./transport/v2rayquic/ ./common/finalmask/... ./experimental/libbox/... ./service/oomkiller/... ./common/lxtrace/... ./dns/ ./daemon/ ./dns/transport/ ./protocol/dns/ ./protocol/http/ ./protocol/mixed/
+          go test -race -count=1 -timeout=12m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./common/dialer/ ./common/urltest/ ./common/tls/... ./option/ ./route/... ./protocol/group/... ./protocol/vless/ ./protocol/chain/ ./transport/v2rayxhttp/ ./transport/v2rayquic/ ./common/finalmask/... ./experimental/libbox/... ./service/oomkiller/... ./common/lxtrace/... ./common/srs/... ./dns/ ./daemon/ ./dns/transport/ ./protocol/dns/ ./protocol/http/ ./protocol/mixed/
           git diff --exit-code
       - name: Benchmark rule match counters
         shell: bash

@@ -72,6 +72,7 @@ func Read(reader io.Reader, recover bool) (ruleSetCompat option.PlainRuleSetComp
 	if err != nil {
 		return
 	}
+	defer compressReader.Close()
 	bReader := bufio.NewReader(compressReader)
 	length, err := binary.ReadUvarint(bReader)
 	if err != nil {
@@ -86,6 +87,17 @@ func Read(reader io.Reader, recover bool) (ruleSetCompat option.PlainRuleSetComp
 			return
 		}
 		ruleSetCompat.Options.Rules = append(ruleSetCompat.Options.Rules, rule)
+	}
+	// Consume the end of the zlib stream. Parsing the declared rules is not
+	// sufficient: a truncated stream can contain every rule but no checksum.
+	_, err = bReader.ReadByte()
+	switch err {
+	case io.EOF:
+		err = nil
+	case nil:
+		err = E.New("unexpected data after rule-set")
+	default:
+		err = E.Cause(err, "verify rule-set stream")
 	}
 	return
 }
