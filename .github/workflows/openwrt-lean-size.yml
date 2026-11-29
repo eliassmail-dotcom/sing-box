@@ -42,7 +42,7 @@ jobs:
           sudo apt-get install -y qemu-user
           python3 - <<'PY'
           import json,copy
-          base={"inbounds":[{"type":"socks","tag":"socks-in","listen":"127.0.0.1","listen_port":49401},{"type":"tproxy","tag":"tp","listen":"127.0.0.1","listen_port":49402}],"outbounds":[{"type":"vless","tag":"leaf","server":"192.0.2.1","server_port":443,"uuid":"11111111-1111-4111-8111-111111111111","detour":"direct","tcp_concurrent":True},{"type":"direct","tag":"direct","routing_mark":255},{"type":"urltest","tag":"pool","outbounds":["leaf"],"passive_guard":True}],"route":{"final":"pool"}}
+          base={"inbounds":[{"type":"socks","tag":"socks-in","listen":"127.0.0.1","listen_port":49401},{"type":"tproxy","tag":"tp","listen":"127.0.0.1","listen_port":49402}],"outbounds":[{"type":"vless","tag":"leaf","server":"192.0.2.1","server_port":443,"uuid":"11111111-1111-4111-8111-111111111111","routing_mark":255,"tcp_concurrent":True},{"type":"direct","tag":"direct","routing_mark":255},{"type":"urltest","tag":"pool","outbounds":["leaf"],"passive_guard":True}],"route":{"final":"pool"}}
           for name in ["plain","xhttp","reality-finalmask"]:
               c=copy.deepcopy(base)
               o=c["outbounds"][0]
