@@ -1,0 +1,316 @@
+name: YC b75 Tailscale transport
+on:
+  push:
+    branches: [build/b75-tailscale-transport]
+    paths: ['.github/workflows/b75-tailscale-transport.yml']
+  workflow_dispatch:
+concurrency:
+  group: yc-b75-tailscale-transport-final
+  cancel-in-progress: true
+permissions:
+  contents: read
+  actions: read
+env:
+  APPLE_SHA: d3ada57fce3c7ef1269c2e160eda8a011118c0b2
+  CORE_FRAMEWORK_RUN: "46269176410"
+  CORE_GATE_RUN: "46269176410"
+  CORE_SOURCE_SHA: 4dea079f1275d6a31f314ac22ba3416c94458314
+  SYNC_SHA: 76d01a8bcb7ca253e252cf49c842feb708e79171
+  B54_CORE_SHA: 048ec0280668bf2c311bc36888862273c3da429c
+  LOCAL_GENERATOR_SHA: 297088d1c124ecb0188ad60f70b0f39d486a5601
+jobs:
+  verify-core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Await exact successful LX38 regression and framework run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 80); do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CORE_GATE_RUN" > gate.json
+            test "$(jq -r .head_sha gate.json)" = "$CORE_SOURCE_SHA"
+            if [ "$(jq -r .status gate.json)" = completed ]; then
+              test "$(jq -r .conclusion gate.json)" = success
+              gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CORE_GATE_RUN/jobs" | jq -e '[.jobs[] | select(.name == "core" or .name == "libbox") | .conclusion] == ["success","success"]'
+              exit 0
+            fi
+            sleep 30
+          done
+          exit 1
+  build:
+    needs: verify-core
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: eliassmail-dotcom/sing-box-for-apple
+          ref: ${{ env.APPLE_SHA }}
+          fetch-depth: 0
+          submodules: recursive
+          path: apple
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Pinned alpha.62 regression and CS-01 policy tests
+        working-directory: apple
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APPLE_SHA"
+          node scripts/test_local_generator_v2.mjs
+      - name: Check next-node control contract
+        working-directory: apple
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          node = Path('WidgetExtension/NextNodeControl.swift').read_text()
+          assert 'ControlWidgetToggle(' in node
+          assert 'NextNodeControlIntent: SetValueIntent' in node
+          assert 'arrow.triangle.2.circlepath' in node
+          assert 'try await WidgetTunnelControl.changeNode()' in node
+          assert 'NextNode.v3' in node
+          assert 'return false' in node
+          PY
+      - name: Validate xv icon assets
+        working-directory: apple
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, struct, zlib
+          from pathlib import Path
+          for target in ('SFI', 'WidgetExtension', 'ActionExtension'):
+              folder = Path(target) / 'Assets.xcassets/AppIcon.appiconset'
+              for item in json.loads((folder / 'Contents.json').read_text())['images']:
+                  data = (folder / item['filename']).read_bytes()
+                  assert data[:8] == b'\x89PNG\r\n\x1a\n'
+                  pos, payload = 8, bytearray()
+                  while pos < len(data):
+                      n, kind = struct.unpack('>I4s', data[pos:pos+8])
+                      value = data[pos+8:pos+8+n]
+                      assert zlib.crc32(kind+value) == struct.unpack('>I',data[pos+8+n:pos+12+n])[0]
+                      if kind == b'IHDR':
+                          assert struct.unpack('>IIBBBBB',value) == (1024,1024,8,3,0,0,0)
+                      assert kind != b'tRNS'
+                      if kind == b'IDAT': payload.extend(value)
+                      pos += n+12
+                  assert len(zlib.decompress(payload)) == 1025*1024
+                  print(target, item['filename'], '1024x1024 opaque PNG verified')
+          PY
+      - name: Download freshly verified LX38 device and simulator Libbox
+        uses: actions/download-artifact@v4
+        with:
+          name: lx38-ios-libbox
+          run-id: 46269176410
+          github-token: ${{ github.token }}
+          path: framework
+      - name: Verify framework and source provenance
+        run: |
+          set -euo pipefail
+          cd framework
+          shasum -a 256 -c SHA256SUMS
+          test "$(cat upstream-sync-commit.txt)" = "$SYNC_SHA"
+          grep -Ex "[0-9a-f]{40}" ios-core-tree.txt
+          echo "CORE_TREE=$(cat ios-core-tree.txt)" >> "$GITHUB_ENV"
+          ditto -x -k Libbox.xcframework.zip ../apple/
+          test -s ../apple/Libbox.xcframework/ios-arm64/Libbox.framework/Libbox
+          test -s ../apple/Libbox.xcframework/ios-arm64-simulator/Libbox.framework/Libbox
+      - name: Prepare b75 from the verified packaging recipe
+        working-directory: apple
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('sing-box.xcodeproj/project.pbxproj')
+          s=p.read_text()
+          old='CURRENT_PROJECT_VERSION = 51;'
+          assert s.count(old)>=10
+          p.write_text(s.replace(old,'CURRENT_PROJECT_VERSION = 75;'))
+          p=Path('scripts/build_b51_ios.sh')
+          s=p.read_text()
+          assert s.count('build=51')==1 and s.count('--build 51')==2
+          s=s.replace('build=51','build=75').replace('--build 51','--build 75')
+          s=s.replace('SFI-b51-LX37-','SFI-b75-1.14.6-LX38-').replace('b51-signing-tools.zip','b75-signing-tools.zip')
+          s=s.replace("'VPNStartupWaitPolicyTests']", "'VPNStartupWaitPolicyTests', 'LocalGeneratorEngineTests', 'IOSOTAUpdateTests', 'TUNSettingsReuseTests', 'CS01CatalogTests', 'VPNFieldRegressionTests', 'CS011ArchitectureTests', 'XVEdgeSwipePolicyTests', 'VPNLifecycleStage2Tests']")
+          assert s.count('coreVersion="LX.37"')==1
+          s=s.replace('coreVersion="LX.37"', 'coreVersion="1.14.6-lx.38-yc-b75", coreFrameworkRun=int(os.environ["CORE_FRAMEWORK_RUN"]), upstreamSyncCommit=os.environ["SYNC_SHA"], b54CoreCommit=os.environ["B54_CORE_SHA"], localGeneratorVersion="2.0.0-alpha.62+cs011", localGeneratorSource=os.environ["LOCAL_GENERATOR_SHA"]')
+          # Build independently from simulator launch; retry only verified
+          # infrastructure startup failure, never a completed failed XCTest.
+          start = s.index('sim=$(xcrun simctl list devices')
+          end = s.index('xcrun xcresulttool get test-results summary', start)
+          s = s[:start] + '''xcodebuild build-for-testing -quiet -skipPackagePluginValidation "${packages[@]}" \\
+            -scheme SFI -configuration Debug -destination 'generic/platform=iOS Simulator' ARCHS=arm64 CODE_SIGN_IDENTITY=-
+          python3 scripts/run_b75_simulator_tests.py
+          ''' + s[end:]
+          Path('scripts/build_b75_ios.sh').write_text(s)
+          PY
+          bash -n scripts/build_b75_ios.sh
+      - name: Resolve pinned Swift packages with authenticated retry
+        working-directory: apple
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/SourcePackages
+          basic="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::$basic"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $basic"
+          for attempt in 1 2 3; do
+            if xcodebuild -resolvePackageDependencies -scheme SFI -clonedSourcePackagesDirPath "$PWD/build/SourcePackages" -scmProvider system; then exit 0; fi
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep "$((attempt * 10))"
+          done
+      - name: XCTest, archive and inspect b75 IPA
+        working-directory: apple
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          basic="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::$basic"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $basic"
+          cat > scripts/run_b75_simulator_tests.py <<'PY'
+          import json, os, pathlib, subprocess, signal, time
+          def call(args, timeout):
+              print("+", " ".join(args), flush=True)
+              subprocess.run(args, check=True, timeout=timeout)
+          devices=json.loads(subprocess.check_output(["xcrun","simctl","list","devices","available","-j"],timeout=30))["devices"]
+          candidates=[d for runtime,group in devices.items() if ".iOS-" in runtime for d in group if d["isAvailable"] and d["name"].startswith("iPhone")]
+          # Prefer an alternate iPhone to the iPhone 18 Pro that hung on B72.
+          candidates.sort(key=lambda d: (d["name"]=="iPhone 18 Pro",d["state"]!="Booted"))
+          assert candidates, "No usable iPhone simulator"
+          result=pathlib.Path("build/B51.xcresult")
+          for attempt in range(2):
+              device=candidates[min(attempt,len(candidates)-1)]
+              udid=device["udid"]
+              try:
+                  subprocess.run(["xcrun","simctl","shutdown",udid],timeout=45,check=False)
+                  call(["xcrun","simctl","erase",udid],90)
+                  call(["xcrun","simctl","boot",udid],90)
+                  call(["xcrun","simctl","bootstatus",udid,"-b"],180)
+              except (subprocess.TimeoutExpired,subprocess.CalledProcessError):
+                  if attempt==0: continue
+                  raise
+              log=pathlib.Path(f"build/simulator-attempt-{attempt+1}.log")
+              args=["xcodebuild","test-without-building","-skipPackagePluginValidation","-clonedSourcePackagesDirPath",str(pathlib.Path("build/SourcePackages").resolve()),"-scheme","SFI","-configuration","Debug","-only-testing:SFUnitTests","-parallel-testing-enabled","NO","-test-timeouts-enabled","YES","-default-test-execution-time-allowance","120","-maximum-test-execution-time-allowance","300","-resultBundlePath",str(result.resolve()),"-destination",f"platform=iOS Simulator,id={udid}","ARCHS=arm64","CODE_SIGN_IDENTITY=-"]
+              with log.open("w") as out:
+                  proc=subprocess.Popen(args,stdout=out,stderr=subprocess.STDOUT,start_new_session=True)
+                  try: code=proc.wait(timeout=1200)
+                  except subprocess.TimeoutExpired:
+                      os.killpg(proc.pid,signal.SIGTERM)
+                      try: proc.wait(timeout=20)
+                      except subprocess.TimeoutExpired:
+                          os.killpg(proc.pid,signal.SIGKILL);proc.wait()
+                      code=124
+              logtext=log.read_text(errors="replace")
+              print(logtext[-30000:],flush=True)
+              if code==0: break
+              summary=None
+              if (result/"Info.plist").exists():
+                  try: summary=json.loads(subprocess.check_output(["xcrun","xcresulttool","get","test-results","summary","--path",str(result),"--format","json"],timeout=30))
+                  except (subprocess.CalledProcessError,subprocess.TimeoutExpired,ValueError): pass
+              if summary is not None:
+                  failures=summary.get("testFailures",[])
+                  infra=summary.get("passedTests")==0 and summary.get("failedTests")==1 and any("test runner hung before establishing connection" in f.get("failureText","").lower() for f in failures)
+              else:
+                  lower=logtext.lower()
+                  infra=("test case " not in lower and ("dtservicehub" in lower or "deviceservice.lockdown" in lower or "test runner hung before establishing connection" in lower))
+              if attempt or not infra:
+                  raise SystemExit(f"XCTest failed ({code}); no infrastructure-only retry")
+              if result.exists(): result.rename(pathlib.Path("build/B51-infra-failure.xcresult"))
+              subprocess.run(["xcrun","simctl","shutdown",udid],timeout=45,check=False)
+          else:
+              raise SystemExit("Simulator startup failed twice")
+          PY
+          bash scripts/build_b75_ios.sh
+      - name: Print simulator failure evidence
+        if: failure()
+        working-directory: apple
+        run: |
+          if [ -d build/B51.xcresult ]; then
+            xcrun xcresulttool get test-results summary --path build/B51.xcresult --format json
+          fi
+      - name: Export native CS-01.1 screenshots
+        if: always()
+        working-directory: apple
+        run: |
+          if [ -d build/B51.xcresult ]; then
+            mkdir -p build/studio-screens
+            xcrun xcresulttool export attachments --path build/B51.xcresult --output-path build/studio-screens || true
+          fi
+      - name: Upload native screen evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: b75-tailscale-transport-screens
+          path: apple/build/studio-screens
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Upload XCTest evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: b75-tailscale-transport-xctest
+          path: |
+            apple/build/B51.xcresult
+            apple/build/B51-infra-failure.xcresult
+            apple/build/simulator-attempt-*.log
+            apple/build/XCTestSummary.json
+            apple/build/test-list.json
+            apple/build/signing-preflight.json
+            apple/build/portable-preflight.json
+          retention-days: 3
+          if-no-files-found: warn
+      - name: Upload verified IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: b75-tailscale-transport-candidate
+          path: |
+            apple/build/SFI-b75-1.14.6-LX38-unsigned.ipa
+            apple/build/SFI-b75-1.14.6-LX38-portable.ipa
+            apple/build/b75-signing-tools.zip
+            apple/build/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: b75-tailscale-transport-candidate
+      - name: Publish verified candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS
+          gh release create "candidate-ios-b75-tailscale-transport-run-$GITHUB_RUN_ID" \
+            SFI-b75-1.14.6-LX38-unsigned.ipa SFI-b75-1.14.6-LX38-portable.ipa \
+            b75-signing-tools.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --title "SFI 1.14.9 b75 — Tailscale transport" \
+            --notes "Apple $APPLE_SHA (includes b71 lifecycle changes), LX.38 + SPEC 167 core $CORE_SOURCE_SHA / CI $CORE_FRAMEWORK_RUN; runtime Rule Inspector, validated SRS compression checksum, multiplex fix, reliability tests, explicit NetworkExtension completion callback. B74 tactile UI and B73 explicit NetworkExtension completion callback preserved. Config Studio generator: Off / Direct / VPN, synchronized alpha.62. XCTest and signing preflight passed. Physical-device verification pending."
+      - name: Request the enrolled personal OTA build
+        env:
+          GH_TOKEN: ${{ secrets.OTA_DISPATCH_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "Private OTA dispatch token not configured; hourly private discovery is the fallback."
+            exit 0
+          fi
+          tag="candidate-ios-b75-tailscale-transport-run-$GITHUB_RUN_ID"
+          if ! jq -n --arg tag "$tag" '{ref:"main",inputs:{release_tag:$tag,recipient:"auto",publish_ota:true}}' |
+            gh api --method POST repos/eliassmail-dotcom/yfvlconf/actions/workflows/ios-zsign-delivery.yml/dispatches --input - >/dev/null; then
+            echo "::warning::Private OTA dispatch failed; private discovery can retry. Portable release remains valid."
+          fi
