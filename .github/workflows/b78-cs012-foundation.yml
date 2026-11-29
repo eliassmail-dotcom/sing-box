@@ -185,48 +185,72 @@ jobs:
           # Prefer an alternate iPhone to the iPhone 18 Pro that hung on B72.
           candidates.sort(key=lambda d: (d["name"]=="iPhone 18 Pro",d["state"]!="Booted"))
           assert candidates, "No usable iPhone simulator"
-          result=pathlib.Path("build/B51.xcresult")
-          for attempt in range(2):
-              device=candidates[min(attempt,len(candidates)-1)]
-              udid=device["udid"]
-              try:
-                  subprocess.run(["xcrun","simctl","shutdown",udid],timeout=45,check=False)
-                  call(["xcrun","simctl","erase",udid],90)
-                  call(["xcrun","simctl","boot",udid],90)
-                  call(["xcrun","simctl","bootstatus",udid,"-b"],180)
-              except (subprocess.TimeoutExpired,subprocess.CalledProcessError):
-                  if attempt==0: continue
-                  raise
-              log=pathlib.Path(f"build/simulator-attempt-{attempt+1}.log")
-              args=["xcodebuild","test-without-building","-skipPackagePluginValidation","-clonedSourcePackagesDirPath",str(pathlib.Path("build/SourcePackages").resolve()),"-scheme","SFI","-configuration","Debug","-only-testing:SFUnitTests","-parallel-testing-enabled","NO","-test-timeouts-enabled","YES","-default-test-execution-time-allowance","120","-maximum-test-execution-time-allowance","300","-resultBundlePath",str(result.resolve()),"-destination",f"platform=iOS Simulator,id={udid}","ARCHS=arm64","CODE_SIGN_IDENTITY=-"]
-              with log.open("w") as out:
-                  proc=subprocess.Popen(args,stdout=out,stderr=subprocess.STDOUT,start_new_session=True)
-                  try: code=proc.wait(timeout=1200)
-                  except subprocess.TimeoutExpired:
-                      os.killpg(proc.pid,signal.SIGTERM)
-                      try: proc.wait(timeout=20)
+          # Keep UIHostingController/window teardown out of unrelated tests.
+          # Each screenshot-bearing test runs in a new XCTest host, with
+          # independently checked xcresult; no assertion failures are retried.
+          captures=[
+              "SFUnitTests/CS011ArchitectureTests/testTechnicalProfileProjection",
+              "SFUnitTests/CS011ArchitectureTests/testCaptureNativeStudioScreens",
+              "SFUnitTests/CS012FoundationTests/testCaptureCS012Screens",
+          ]
+          jobs=[("functional",["-only-testing:SFUnitTests"]+["-skip-testing:"+c for c in captures])]
+          jobs.extend(("capture-"+str(i+1),["-only-testing:"+c]) for i,c in enumerate(captures))
+          results=[]
+          expected_total=0
+          for name,selection in jobs:
+              result=pathlib.Path(f"build/B78-{name}.xcresult")
+              for attempt in range(2):
+                  device=candidates[min(attempt,len(candidates)-1)]
+                  udid=device["udid"]
+                  try:
+                      subprocess.run(["xcrun","simctl","shutdown",udid],timeout=45,check=False)
+                      call(["xcrun","simctl","erase",udid],90)
+                      call(["xcrun","simctl","boot",udid],90)
+                      call(["xcrun","simctl","bootstatus",udid,"-b"],180)
+                  except (subprocess.TimeoutExpired,subprocess.CalledProcessError):
+                      if attempt==0: continue
+                      raise
+                  log=pathlib.Path(f"build/simulator-attempt-{name}-{attempt+1}.log")
+                  args=["xcodebuild","test-without-building","-skipPackagePluginValidation","-clonedSourcePackagesDirPath",str(pathlib.Path("build/SourcePackages").resolve()),"-scheme","SFI","-configuration","Debug",*selection,"-parallel-testing-enabled","NO","-test-timeouts-enabled","YES","-default-test-execution-time-allowance","120","-maximum-test-execution-time-allowance","300","-resultBundlePath",str(result.resolve()),"-destination",f"platform=iOS Simulator,id={udid}","ARCHS=arm64","CODE_SIGN_IDENTITY=-"]
+                  with log.open("w") as out:
+                      proc=subprocess.Popen(args,stdout=out,stderr=subprocess.STDOUT,start_new_session=True)
+                      try: code=proc.wait(timeout=1200)
                       except subprocess.TimeoutExpired:
-                          os.killpg(proc.pid,signal.SIGKILL);proc.wait()
-                      code=124
-              logtext=log.read_text(errors="replace")
-              print(logtext[-30000:],flush=True)
-              if code==0: break
-              summary=None
-              if (result/"Info.plist").exists():
-                  try: summary=json.loads(subprocess.check_output(["xcrun","xcresulttool","get","test-results","summary","--path",str(result),"--format","json"],timeout=30))
-                  except (subprocess.CalledProcessError,subprocess.TimeoutExpired,ValueError): pass
-              if summary is not None:
-                  failures=summary.get("testFailures",[])
-                  infra=summary.get("passedTests")==0 and summary.get("failedTests")==1 and any("test runner hung before establishing connection" in f.get("failureText","").lower() for f in failures)
+                          os.killpg(proc.pid,signal.SIGTERM)
+                          try: proc.wait(timeout=20)
+                          except subprocess.TimeoutExpired:
+                              os.killpg(proc.pid,signal.SIGKILL);proc.wait()
+                          code=124
+                  logtext=log.read_text(errors="replace")
+                  print(logtext[-30000:],flush=True)
+                  summary=None
+                  if (result/"Info.plist").exists():
+                      try: summary=json.loads(subprocess.check_output(["xcrun","xcresulttool","get","test-results","summary","--path",str(result),"--format","json"],timeout=30))
+                      except (subprocess.CalledProcessError,subprocess.TimeoutExpired,ValueError): pass
+                  if code==0:
+                      assert summary is not None and summary["failedTests"]==0 and summary["skippedTests"]==0 and summary["passedTests"]>0, (name,summary)
+                      if name.startswith("capture-"): assert summary["passedTests"]==1, (name,summary)
+                      expected_total+=summary["passedTests"]
+                      results.append(result)
+                      break
+                  if summary is not None:
+                      failures=summary.get("testFailures",[])
+                      infra=summary.get("passedTests")==0 and summary.get("failedTests")==1 and any("test runner hung before establishing connection" in f.get("failureText","").lower() for f in failures)
+                  else:
+                      lower=logtext.lower()
+                      infra=("test case " not in lower and ("dtservicehub" in lower or "deviceservice.lockdown" in lower or "test runner hung before establishing connection" in lower))
+                  if attempt or not infra:
+                      if result.exists(): result.rename(pathlib.Path("build/B51.xcresult"))
+                      raise SystemExit(f"XCTest {name} failed ({code}); no infrastructure-only retry")
+                  if result.exists(): result.rename(pathlib.Path(f"build/B78-{name}-infra-failure.xcresult"))
+                  subprocess.run(["xcrun","simctl","shutdown",udid],timeout=45,check=False)
               else:
-                  lower=logtext.lower()
-                  infra=("test case " not in lower and ("dtservicehub" in lower or "deviceservice.lockdown" in lower or "test runner hung before establishing connection" in lower))
-              if attempt or not infra:
-                  raise SystemExit(f"XCTest failed ({code}); no infrastructure-only retry")
-              if result.exists(): result.rename(pathlib.Path("build/B51-infra-failure.xcresult"))
-              subprocess.run(["xcrun","simctl","shutdown",udid],timeout=45,check=False)
-          else:
-              raise SystemExit("Simulator startup failed twice")
+                  raise SystemExit(f"Simulator startup failed twice for {name}")
+          assert len(results)==4 and expected_total>=228, expected_total
+          call(["xcrun","xcresulttool","merge",*[str(r) for r in results],"--output-path","build/B51.xcresult"],120)
+          merged=json.loads(subprocess.check_output(["xcrun","xcresulttool","get","test-results","summary","--path","build/B51.xcresult","--format","json"],timeout=30))
+          assert merged["passedTests"]==expected_total and merged["failedTests"]==0 and merged["skippedTests"]==0, merged
+          print("CS012_ISOLATED_XCTEST_OK",expected_total,flush=True)
           PY
           bash scripts/build_b78_ios.sh
       - name: Print simulator failure evidence
@@ -259,6 +283,7 @@ jobs:
           name: b78-cs012-foundation-xctest
           path: |
             apple/build/B51.xcresult
+            apple/build/B78-*.xcresult
             apple/build/B51-infra-failure.xcresult
             apple/build/simulator-attempt-*.log
             apple/build/XCTestSummary.json
