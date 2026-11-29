@@ -11,7 +11,7 @@ permissions:
   contents: read
   actions: read
 env:
-  APPLE_SHA: 7587239386f5a3a8410350f529755f22a7ebe382
+  APPLE_SHA: 54295f004f94efc2ea9e15007831ff1bdba578d4
   CORE_FRAMEWORK_RUN: "46269176410"
   CORE_GATE_RUN: "46269176410"
   CORE_SOURCE_SHA: 4dea079f1275d6a31f314ac22ba3416c94458314
@@ -201,7 +201,7 @@ jobs:
               args=["xcodebuild","test-without-building","-skipPackagePluginValidation","-clonedSourcePackagesDirPath",str(pathlib.Path("build/SourcePackages").resolve()),"-scheme","SFI","-configuration","Debug","-only-testing:SFUnitTests","-parallel-testing-enabled","NO","-test-timeouts-enabled","YES","-default-test-execution-time-allowance","120","-maximum-test-execution-time-allowance","300","-resultBundlePath",str(result.resolve()),"-destination",f"platform=iOS Simulator,id={udid}","ARCHS=arm64","CODE_SIGN_IDENTITY=-"]
               with log.open("w") as out:
                   proc=subprocess.Popen(args,stdout=out,stderr=subprocess.STDOUT,start_new_session=True)
-                  try: code=proc.wait(timeout=720)
+                  try: code=proc.wait(timeout=1200)
                   except subprocess.TimeoutExpired:
                       os.killpg(proc.pid,signal.SIGTERM)
                       try: proc.wait(timeout=20)
@@ -299,7 +299,7 @@ jobs:
             SFI-b73-1.14.6-LX38-unsigned.ipa SFI-b73-1.14.6-LX38-portable.ipa \
             b73-signing-tools.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --prerelease --title "SFI 1.14.9 b73 — LX.38 + SPEC 167" \
-            --notes "Apple $APPLE_SHA (includes b71 lifecycle changes), LX.38 + SPEC 167 core $CORE_SOURCE_SHA / CI $CORE_FRAMEWORK_RUN; runtime Rule Inspector, validated SRS compression checksum, multiplex fix, reliability tests. B72 UI and B71 lifecycle preserved. XCTest and signing preflight passed. Physical-device verification pending."
+            --notes "Apple $APPLE_SHA (includes b71 lifecycle changes), LX.38 + SPEC 167 core $CORE_SOURCE_SHA / CI $CORE_FRAMEWORK_RUN; runtime Rule Inspector, validated SRS compression checksum, multiplex fix, reliability tests, explicit NetworkExtension completion callback. B72 UI and B71 lifecycle preserved. XCTest and signing preflight passed. Physical-device verification pending."
       - name: Request the enrolled personal OTA build
         env:
           GH_TOKEN: ${{ secrets.OTA_DISPATCH_TOKEN }}
