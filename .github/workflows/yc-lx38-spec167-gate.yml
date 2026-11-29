@@ -52,6 +52,14 @@ jobs:
           # Keep the full encryption test suite in the normal production mode.
           go test -count=1 -timeout=8m -ldflags '-checklinkname=0' -tags "$LX_TAGS" ./protocol/vless/encryption/
           git diff --exit-code
+      - name: YC Reliability Lab (loopback fault injection and policy regression)
+        env:
+          GOTOOLCHAIN: local
+          GOFLAGS: -mod=readonly
+        run: |
+          set -euo pipefail
+          go test -count=1 -timeout=8m -ldflags '-checklinkname=0' -tags "$LX_TAGS,with_lx_impair" ./protocol/impair/...
+          go test -race -count=2 -timeout=10m -ldflags '-checklinkname=0' -tags "$LX_TAGS" -run 'Test(PriorityFallback|Failover|LXAdaptive|LXMinimumHold|LXPriorityRecovery|LXCycle|B54Priority|B50RRMulti|RRHeal)' ./protocol/group/
       - name: Build Windows amd64 candidate
         env:
           GOTOOLCHAIN: local
