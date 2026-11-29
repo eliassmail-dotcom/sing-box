@@ -11,7 +11,7 @@ permissions:
   contents: read
   actions: read
 env:
-  APPLE_SHA: 61f18ce3e3522dc4633e0b10cb2167379a343a45
+  APPLE_SHA: 6863f5a7cdb07420bf3c94426c8f092f2087e9f3
   CORE_FRAMEWORK_RUN: "46141980394"
   CORE_GATE_RUN: "46142507622"
   CORE_TREE: b5738364d8b1abe61793567aa8f970cb07155363
@@ -227,7 +227,7 @@ jobs:
             SFI-b66-1.14.6-LX37-unsigned.ipa SFI-b66-1.14.6-LX37-portable.ipa \
             b66-signing-tools.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --prerelease --title "SFI 1.14.9 b66 — xv title and icon" \
-            --notes "Local compiler stage 1 from pinned cloud alpha.61 $LOCAL_GENERATOR_SHA; Apple $APPLE_SHA; reused verified b54 iOS Libbox run $CORE_FRAMEWORK_RUN / tree $CORE_TREE; Node parity, XCTest and package preflight passed. CS-01.1 display names, Base without W/R/T, inherited Gemini criteria without bare numbers; editable default exclusions, category-specific counters, catalog action navigation and always-accessible editor save buttons; preserves B62 T and connection identity. Adds the xv title surface, animated waves, swipe up or Management entry, and xv dashboard return; existing dashboard layout and VPN connection actions preserved. Adds a full-bleed 1024x1024 xv wave icon with standard, dark and monochrome tinted appearances. No change to Yandex Function. Physical signed-device acceptance pending."
+            --notes "Local compiler stage 1 from pinned cloud alpha.61 $LOCAL_GENERATOR_SHA; Apple $APPLE_SHA; reused verified b54 iOS Libbox run $CORE_FRAMEWORK_RUN / tree $CORE_TREE; Node parity, XCTest and package preflight passed. CS-01.1 display names, Base without W/R/T, inherited Gemini criteria without bare numbers; editable default exclusions, category-specific counters, catalog action navigation and always-accessible editor save buttons; preserves B62 T and connection identity. Adds the xv title surface, animated waves, swipe up or Management entry, and xv dashboard return; existing dashboard layout and VPN connection actions preserved. Adds a full-bleed 1024x1024 xv wave icon with standard, dark and monochrome tinted appearances. No change to Yandex Function. Includes bounded WebKit process recovery without relaxing CS-01 policy validation. Physical signed-device acceptance pending."
       - name: Request the enrolled personal OTA build
         env:
           GH_TOKEN: ${{ secrets.OTA_DISPATCH_TOKEN }}
