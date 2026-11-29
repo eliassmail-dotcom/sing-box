@@ -1,0 +1,52 @@
+name: Verify pinned OpenWrt core probe configurations
+on:
+  push:
+    branches: [test/openwrt-probe-r01]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: xvcore-openwrt-arm64
+          run-id: 46286795042
+          github-token: ${{ github.token }}
+          path: core
+      - name: Verify exact paired core
+        run: |
+          set -eux
+          cd core
+          sha256sum -c SHA256SUMS
+          echo "d325a3f234201c18c8b5e768b3537470c6780a29c1e480bad723d8987dceae55  sing-box" | sha256sum -c
+          grep -qx 'core=08282a90fd32fc88f1516aef3f949e52603ed768' BUILD-MANIFEST.txt
+          chmod +x sing-box
+          sudo apt-get update -qq
+          sudo apt-get install -y qemu-user
+          qemu-aarch64 ./sing-box version
+      - name: Check actual core schema with isolated and bypass examples
+        run: |
+          set -eux
+          python3 - <<'PY'
+          import json,copy
+          good={"inbounds":[{"type":"socks","tag":"socks-in","listen":"127.0.0.1","listen_port":49401}],
+                "outbounds":[{"type":"vless","tag":"leaf","server":"example.org","server_port":443,"uuid":"11111111-1111-4111-8111-111111111111","detour":"direct","domain_resolver":{"server":"local"}},
+                             {"type":"direct","tag":"direct","routing_mark":255}],
+                "route":{"final":"leaf","rules":[{"action":"sniff","inbound":"socks-in"}],"default_domain_resolver":{"server":"local"}},
+                "dns":{"servers":[{"type":"local","tag":"local"},{"type":"udp","tag":"direct","server":"192.0.2.53","server_port":53,"detour":"direct"}],"rules":[],"reverse_mapping":True}}
+          custom=copy.deepcopy(good)
+          custom["outbounds"][0]["domain_resolver"]["server"]="node_dns"
+          custom["dns"]["servers"].append({"type":"https","tag":"node_dns","server":"192.0.2.53","server_port":443,"path":"/dns-query","domain_resolver":"local","detour":"direct"})
+          custom["dns"]["rules"]=[{"action":"route","server":"node_dns","domain":"example.org"}]
+          bypass=copy.deepcopy(good)
+          bypass["route"]["rules"].append({"domain":["www.youtube.com"],"action":"route","outbound":"direct"})
+          for name,c in [("stock",good),("custom-bootstrap",custom),("explicit-bypass",bypass)]:
+              with open(name+".json","w") as f:json.dump(c,f)
+          PY
+          for name in stock custom-bootstrap explicit-bypass; do
+            echo "Checking $name with actual pinned ARM64 core"
+            qemu-aarch64 core/sing-box check -c "$name.json"
+          done
