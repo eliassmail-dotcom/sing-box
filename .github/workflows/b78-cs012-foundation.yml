@@ -193,7 +193,12 @@ jobs:
               "SFUnitTests/CS011ArchitectureTests/testCaptureNativeStudioScreens",
               "SFUnitTests/CS012FoundationTests/testCaptureCS012Screens",
           ]
-          jobs=[("functional",["-only-testing:SFUnitTests"]+["-skip-testing:"+c for c in captures])]
+          # A simulator gesture teardown exception was attributed to the Happ
+          # core graph test even without screenshot tests in the host. Run its
+          # complete assertions first in a fresh host; no failure is suppressed.
+          graph_test="SFUnitTests/CS012FoundationTests/testHappUUIDsConnectionPolicyAndCoreGraph"
+          jobs=[("happ-core-graph",["-only-testing:"+graph_test]),
+                ("functional",["-only-testing:SFUnitTests"]+["-skip-testing:"+c for c in captures+[graph_test]])]
           jobs.extend(("capture-"+str(i+1),["-only-testing:"+c]) for i,c in enumerate(captures))
           results=[]
           expected_total=0
@@ -229,7 +234,7 @@ jobs:
                       except (subprocess.CalledProcessError,subprocess.TimeoutExpired,ValueError): pass
                   if code==0:
                       assert summary is not None and summary["failedTests"]==0 and summary["skippedTests"]==0 and summary["passedTests"]>0, (name,summary)
-                      if name.startswith("capture-"): assert summary["passedTests"]==1, (name,summary)
+                      assert summary["passedTests"]==(241 if name=="functional" else 1), (name,summary)
                       expected_total+=summary["passedTests"]
                       results.append(result)
                       break
@@ -246,7 +251,7 @@ jobs:
                   subprocess.run(["xcrun","simctl","shutdown",udid],timeout=45,check=False)
               else:
                   raise SystemExit(f"Simulator startup failed twice for {name}")
-          assert len(results)==4 and expected_total>=228, expected_total
+          assert len(results)==5 and expected_total==245, expected_total
           call(["xcrun","xcresulttool","merge",*[str(r) for r in results],"--output-path","build/B51.xcresult"],120)
           merged=json.loads(subprocess.check_output(["xcrun","xcresulttool","get","test-results","summary","--path","build/B51.xcresult","--format","json"],timeout=30))
           assert merged["passedTests"]==expected_total and merged["failedTests"]==0 and merged["skippedTests"]==0, merged
