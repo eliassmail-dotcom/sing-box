@@ -1,0 +1,66 @@
+name: OpenWrt Lean UPX experiment
+on:
+  push:
+    branches: [build/openwrt-xvcore-upx]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: openwrt-lean-size-experiment
+          run-id: 46293235437
+          github-token: ${{ github.token }}
+          path: input
+      - name: Verify source and pack
+        run: |
+          set -eux
+          (cd input && sha256sum -c SHA256SUMS)
+          grep -qx 'core=08282a90fd32fc88f1516aef3f949e52603ed768' input/BUILD-MANIFEST.txt
+          sudo apt-get update -qq
+          if apt-cache show upx-ucl >/dev/null 2>&1; then sudo apt-get install -y upx-ucl; else sudo apt-get install -y upx; fi
+          upx --version
+          mkdir dist
+          cp input/sing-box-lean dist/sing-box
+          chmod +x dist/sing-box
+          upx --best --lzma dist/sing-box
+          upx -t dist/sing-box
+          upx -d -o /tmp/unpacked dist/sing-box
+          cmp input/sing-box-lean /tmp/unpacked
+          readelf -h dist/sing-box | grep AArch64
+          printf 'original_bytes=%s\npacked_bytes=%s\n' "$(stat -c %s input/sing-box-lean)" "$(stat -c %s dist/sing-box)" | tee dist/SIZES.txt
+          cp input/BUILD-MANIFEST.txt dist/BUILD-MANIFEST.txt
+          printf 'source_run=46293235437\nsource_artifact=15323087049\nvariant=lean-upx\n' >> dist/BUILD-MANIFEST.txt
+          upx --version >> dist/UPX-VERSION.txt
+      - name: Check representative VLESS and transparent inbound configurations
+        run: |
+          set -eux
+          sudo apt-get update -qq
+          sudo apt-get install -y qemu-user
+          python3 - <<'PY'
+          import json,copy
+          base={"inbounds":[{"type":"socks","tag":"socks-in","listen":"127.0.0.1","listen_port":49401},{"type":"tproxy","tag":"tp","listen":"127.0.0.1","listen_port":49402}],"outbounds":[{"type":"vless","tag":"leaf","server":"192.0.2.1","server_port":443,"uuid":"11111111-1111-4111-8111-111111111111","routing_mark":255,"tcp_concurrent":True},{"type":"direct","tag":"direct","routing_mark":255},{"type":"urltest","tag":"pool","outbounds":["leaf"],"passive_guard":True}],"route":{"final":"pool"}}
+          for name in ["plain","xhttp","reality-finalmask"]:
+              c=copy.deepcopy(base)
+              o=c["outbounds"][0]
+              if name=="xhttp": o["transport"]={"type":"xhttp","path":"/","mode":"stream-one"}; o["tls"]={"enabled":True,"server_name":"example.org"}
+              if name=="reality-finalmask":
+                  import base64
+                  o["tls"]={"enabled":True,"server_name":"example.org","utls":{"enabled":True,"fingerprint":"chrome"},"reality":{"enabled":True,"public_key":base64.urlsafe_b64encode(bytes(range(32))).decode().rstrip("="),"short_id":"0123456789abcdef","key_share":"hybrid"},"finalmask_fragment":{"packets":"tlshello","length":"40","delay":"0"}}
+                  c["lx"]={"sniff_guard":{"tls":{"method":"record_fragment"}}}
+              with open(name+".json","w") as f:json.dump(c,f)
+          PY
+          qemu-aarch64 dist/sing-box version
+          for name in plain xhttp reality-finalmask; do
+            qemu-aarch64 dist/sing-box check -c "$name.json"
+          done
+          (cd dist && sha256sum sing-box SIZES.txt BUILD-MANIFEST.txt UPX-VERSION.txt > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xvcore-openwrt-lean-upx
+          path: dist/
+          if-no-files-found: error
