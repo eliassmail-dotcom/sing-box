@@ -1,0 +1,67 @@
+name: OpenWrt lean size comparison
+on:
+  push:
+    branches: [build/openwrt-xvcore-lean]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    env:
+      GOTOOLCHAIN: local
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: 08282a90fd32fc88f1516aef3f949e52603ed768
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 1.26.10
+          cache: false
+      - name: Initialize pinned dependencies
+        run: git submodule update --init --recursive submodules/utls submodules/wireguard-go submodules/sing-tun submodules/gvisor
+      - name: Build candidate variants and measure
+        run: |
+          set -eux
+          mkdir -p dist
+          for variant in lean minimal; do
+            tags=with_quic,with_utls,badlinkname,tfogo_checklinkname0,with_xhttp,with_lx_chain
+            if [ "$variant" = lean ]; then tags="$tags,with_clash_api"; fi
+            GOOS=linux GOARCH=arm64 GOARM64=v8.0 make -f Makefile.lx lx-build LX_TAGS="$tags" LX_VERSION=1.14.4-lx.38-openwrt-$variant LX_OUTPUT=dist/sing-box-$variant
+            readelf -h dist/sing-box-$variant | grep AArch64
+            if readelf -l dist/sing-box-$variant | grep -q INTERP; then exit 1; fi
+            printf '%s %s %s\n' "$variant" "$(stat -c %s dist/sing-box-$variant)" "$(gzip -c dist/sing-box-$variant | wc -c)" | tee -a dist/SIZES.txt
+            printf '%s=%s\n' "$variant" "$tags" >> dist/BUILD-MANIFEST.txt
+          done
+          printf 'core=%s\n' "$(git rev-parse HEAD)" >> dist/BUILD-MANIFEST.txt
+      - name: Check representative VLESS and transparent inbound configurations
+        run: |
+          set -eux
+          sudo apt-get update -qq
+          sudo apt-get install -y qemu-user
+          python3 - <<'PY'
+          import json,copy
+          base={"inbounds":[{"type":"socks","tag":"socks-in","listen":"127.0.0.1","listen_port":49401},{"type":"tproxy","tag":"tp","listen":"127.0.0.1","listen_port":49402}],"outbounds":[{"type":"vless","tag":"leaf","server":"192.0.2.1","server_port":443,"uuid":"11111111-1111-4111-8111-111111111111","detour":"direct","tcp_concurrent":True},{"type":"direct","tag":"direct","routing_mark":255},{"type":"urltest","tag":"pool","outbounds":["leaf"],"passive_guard":True}],"route":{"final":"pool"}}
+          for name in ["plain","xhttp","reality-finalmask"]:
+              c=copy.deepcopy(base)
+              o=c["outbounds"][0]
+              if name=="xhttp": o["transport"]={"type":"xhttp","path":"/","mode":"stream-one"}; o["tls"]={"enabled":True,"server_name":"example.org"}
+              if name=="reality-finalmask":
+                  import base64
+                  o["tls"]={"enabled":True,"server_name":"example.org","utls":{"enabled":True,"fingerprint":"chrome"},"reality":{"enabled":True,"public_key":base64.urlsafe_b64encode(bytes(range(32))).decode().rstrip("="),"short_id":"0123456789abcdef","key_share":"hybrid"},"finalmask_fragment":{"packets":"tlshello","length":"40","delay":"0"}}
+                  c["lx"]={"sniff_guard":{"tls":{"method":"record_fragment"}}}
+              with open(name+".json","w") as f:json.dump(c,f)
+          PY
+          for variant in lean minimal; do
+            qemu-aarch64 dist/sing-box-$variant version
+            for name in plain xhttp reality-finalmask; do
+              qemu-aarch64 dist/sing-box-$variant check -c "$name.json"
+            done
+          done
+          (cd dist && sha256sum sing-box-* SIZES.txt BUILD-MANIFEST.txt > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openwrt-lean-size-experiment
+          path: dist/
+          if-no-files-found: error
