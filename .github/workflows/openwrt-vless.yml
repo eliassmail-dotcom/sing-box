@@ -1,0 +1,99 @@
+name: xv Core OpenWrt VLESS client
+on:
+  push:
+    branches: [build/openwrt-xvcore-vless]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      GOTOOLCHAIN: local
+      CGO_ENABLED: "0"
+      TAGS: with_quic,with_utls,badlinkname,tfogo_checklinkname0,with_xhttp
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 1.26.10
+          cache: false
+      - name: Initialize pinned dependencies
+        run: git submodule update --init --recursive submodules/utls submodules/wireguard-go submodules/sing-tun submodules/gvisor
+      - name: Build dedicated VLESS ARM64 client
+        run: |
+          set -eux
+          mkdir -p dist
+          gofmt -w include/registry.go include/quic.go
+          GOOS=linux GOARCH=arm64 GOARM64=v8.0 make -f Makefile.lx lx-build LX_TAGS="$TAGS" LX_VERSION=1.14.4-lx.38-openwrt-vless LX_OUTPUT=dist/xvcore
+          readelf -h dist/xvcore | grep AArch64
+          if readelf -l dist/xvcore | grep -q INTERP; then exit 1; fi
+          printf 'core=%s\ntags=%s\nprofile=vless-client\n' "$(git rev-parse HEAD)" "$TAGS" > dist/BUILD-MANIFEST.txt
+          printf 'unpacked_bytes=%s\n' "$(stat -c %s dist/xvcore)" | tee dist/SIZES.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: xvcore-openwrt-arm64
+          run-id: 46286795042
+          github-token: ${{ github.token }}
+          path: baseline
+      - name: Pack an optional binary and verify exact decompression
+        run: |
+          set -eux
+          sudo apt-get update -qq
+          sudo apt-get install -y qemu-user time
+          if apt-cache show upx-ucl >/dev/null 2>&1; then sudo apt-get install -y upx-ucl; else sudo apt-get install -y upx; fi
+          upx --version | tee dist/UPX-VERSION.txt
+          upx --best --lzma -o dist/xvcore-packed dist/xvcore
+          upx -t dist/xvcore-packed
+          upx -d -o /tmp/xv-unpacked dist/xvcore-packed
+          cmp dist/xvcore /tmp/xv-unpacked
+          printf 'packed_bytes=%s\n' "$(stat -c %s dist/xvcore-packed)" | tee -a dist/SIZES.txt
+      - name: Config and local VLESS end-to-end runtime tests
+        run: |
+          set -eux
+          (cd baseline && sha256sum -c SHA256SUMS)
+          chmod +x baseline/sing-box
+          python3 - <<'PY'
+          import json,copy,base64
+          uid="11111111-1111-4111-8111-111111111111"
+          server={"inbounds":[{"type":"vless","tag":"vless-in","listen":"127.0.0.1","listen_port":49403,"users":[{"uuid":uid}]}],"outbounds":[{"type":"direct","tag":"direct"}],"route":{"final":"direct"}}
+          client={"inbounds":[{"type":"socks","tag":"socks-in","listen":"127.0.0.1","listen_port":49401}],"outbounds":[{"type":"vless","tag":"leaf","server":"127.0.0.1","server_port":49403,"uuid":uid},{"type":"direct","tag":"direct","routing_mark":255},{"type":"urltest","tag":"pool","outbounds":["leaf"],"passive_guard":True}],"route":{"final":"leaf","rules":[{"action":"sniff","inbound":"socks-in"}],"default_domain_resolver":{"server":"local"}},"dns":{"servers":[{"type":"local","tag":"local"}]}}
+          def save(name,c):
+              with open(name+".json","w") as f:json.dump(c,f)
+          save("server",server);save("client",client)
+          c=copy.deepcopy(client);c["inbounds"].append({"type":"tproxy","tag":"tp","listen":"127.0.0.1","listen_port":49404});c["route"]["final"]="pool"
+          o=c["outbounds"][0];o["server"]="example.org";o["server_port"]=443;o["routing_mark"]=255;o["tcp_concurrent"]=True;o["domain_resolver"]={"server":"local"}
+          o["tls"]={"enabled":True,"server_name":"example.org","utls":{"enabled":True,"fingerprint":"chrome"},"reality":{"enabled":True,"public_key":base64.urlsafe_b64encode(bytes(range(32))).decode().rstrip("="),"short_id":"0123456789abcdef","key_share":"hybrid"},"finalmask_fragment":{"packets":"tlshello","length":"40","delay":"0"}}
+          c["lx"]={"sniff_guard":{"tls":{"method":"record_fragment"}}};save("reality",c)
+          c=copy.deepcopy(client);c["outbounds"][0]["transport"]={"type":"xhttp","path":"/","mode":"stream-one"};save("xhttp",c)
+          c=copy.deepcopy(client);c["outbounds"][0]={"type":"trojan","tag":"leaf","server":"127.0.0.1","server_port":443,"password":"test"};save("unsupported",c)
+          PY
+          python3 -m http.server 49402 --bind 127.0.0.1 >/tmp/http.log 2>&1 &
+          qemu-aarch64 baseline/sing-box run -c server.json >/tmp/server.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for bin in dist/xvcore dist/xvcore-packed; do
+            qemu-aarch64 "$bin" version
+            for cfg in client reality xhttp; do
+              /usr/bin/time -v qemu-aarch64 "$bin" check -c "$cfg.json" 2>>dist/QEMU-CHECK-RSS.txt
+            done
+            if qemu-aarch64 "$bin" check -c unsupported.json; then exit 1; fi
+            qemu-aarch64 "$bin" run -c client.json >/tmp/client.log 2>&1 &
+            pid=$!
+            for i in $(seq 1 20); do
+              if curl --noproxy "" --socks5-hostname 127.0.0.1:49401 --max-time 2 -fsS http://127.0.0.1:49402/ >/dev/null; then break; fi
+              sleep 1
+            done
+            if ! curl --noproxy "" --socks5-hostname 127.0.0.1:49401 --max-time 5 -fsS http://127.0.0.1:49402/ >/dev/null; then cat /tmp/client.log /tmp/server.log; kill "$pid" || true; exit 1; fi
+            echo "$bin VLESS local data path PASS" | tee -a dist/RUNTIME-TESTS.txt
+            grep -E 'VmRSS|VmHWM' /proc/$pid/status | tee -a dist/QEMU-RUNTIME-RSS.txt
+            kill "$pid"; wait "$pid" || true
+          done
+          (cd dist && sha256sum xvcore xvcore-packed BUILD-MANIFEST.txt SIZES.txt UPX-VERSION.txt RUNTIME-TESTS.txt QEMU-*-RSS.txt > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xvcore-openwrt-vless
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
