@@ -88,7 +88,12 @@ def trial(binary,profile,extra,rep,mode,serverport,url,tmp,writer):
             assert current.get("VmHWM",0)>0,current
             rr=[r for r in rows if r["role"]==role]
             summary[role]={"hwm_kib":current["VmHWM"],"peak_pss_kib":max((r.get("Pss",0) for r in rr),default=0),"idle_pss_kib":max((r.get("Pss",0) for r in rr if r["phase"] in ("idle","probe-idle")),default=0),"settled_rss_kib":current.get("VmRSS",0)}
-        result={"binary":binary.name,"profile":profile,"mode":mode,"repeat":rep,"startup_s":round(startup,3),"probe_start_s":round(probe_start,3),"synthetic_mbps":round(speed,2),"processes":summary}
+        # PSS summed only for contemporaneous samples with all expected processes.
+        by_time={}
+        for row in rows:
+            if "Pss" in row:by_time.setdefault(row["time"],{})[row["role"]]=row["Pss"]
+        joint=[sum(v.values()) for v in by_time.values() if set(v)==set(processes)]
+        result={"peak_joint_pss_kib":max(joint,default=0),"binary":binary.name,"profile":profile,"mode":mode,"repeat":rep,"startup_s":round(startup,3),"probe_start_s":round(probe_start,3),"synthetic_mbps":round(speed,2),"processes":summary}
         print(json.dumps(result),flush=True)
         return result
     finally:
@@ -118,11 +123,11 @@ with tempfile.TemporaryDirectory() as d:
         finally:stop(s);httpd.shutdown()
     (OUT/"results.json").write_text(json.dumps(results,indent=2))
     with open(OUT/"summary.csv","w",newline="") as f:
-        w=csv.writer(f);w.writerow(["binary","profile","mode","median_start_s","median_mbps","work_hwm_max_kib","probe_hwm_max_kib","work_peak_pss_max_kib","probe_peak_pss_max_kib"])
+        w=csv.writer(f);w.writerow(["binary","profile","mode","median_start_s","median_mbps","work_hwm_max_kib","probe_hwm_max_kib","work_peak_pss_max_kib","probe_peak_pss_max_kib","joint_peak_pss_max_kib"])
         for binary in BINS:
             for profile in ("default","gc50","limit32","gc50-limit32-procs2"):
                 for mode in ("single","dual"):
                     a=[r for r in results if (r["binary"],r["profile"],r["mode"])==(binary.name,profile,mode)]
                     def maximum(role,k):return max(r["processes"].get(role,{}).get(k,0) for r in a)
-                    row=[binary.name,profile,mode,round(statistics.median(r["startup_s"] for r in a),3),round(statistics.median(r["synthetic_mbps"] for r in a),2),maximum("work","hwm_kib"),maximum("probe","hwm_kib"),maximum("work","peak_pss_kib"),maximum("probe","peak_pss_kib")]
+                    row=[binary.name,profile,mode,round(statistics.median(r["startup_s"] for r in a),3),round(statistics.median(r["synthetic_mbps"] for r in a),2),maximum("work","hwm_kib"),maximum("probe","hwm_kib"),maximum("work","peak_pss_kib"),maximum("probe","peak_pss_kib"),max(r["peak_joint_pss_kib"] for r in a)]
                     w.writerow(row);print("SUMMARY",*row,flush=True)

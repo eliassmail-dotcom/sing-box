@@ -41,6 +41,14 @@ jobs:
           python3 openwrt-ram/build.py
           mkdir dist
           GOOS=linux GOARCH=arm64 GOARM64=v8.0 go build -trimpath -tags "$TAGS" -ldflags "-X github.com/sagernet/sing-box/constant.Version=1.14.4-lx.38-openwrt-ram-experiment -checklinkname=0 -s -w -buildid=" -o dist/xvcore-narrow ./cmd/openwrt-ram-experiment
+          sudo apt-get update -qq
+          if apt-cache show upx-ucl >/dev/null 2>&1; then sudo apt-get install -y upx-ucl; else sudo apt-get install -y upx; fi
+          cp dist/xvcore-narrow dist/xvcore-narrow-upx
+          upx --best --lzma dist/xvcore-narrow-upx
+          upx -t dist/xvcore-narrow-upx
+          upx -d -o /tmp/narrow-unpacked dist/xvcore-narrow-upx
+          cmp /tmp/narrow-unpacked dist/xvcore-narrow
+          upx --version > dist/UPX-VERSION.txt
           cp packed/sing-box dist/xvcore-original-upx
           cp lean/sing-box-lean dist/xvcore-original-unpacked
           chmod +x dist/xvcore-*
@@ -54,8 +62,8 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y qemu-user
-          python3 openwrt-ram/fixture.py qemu dist/xvcore-original-upx dist/xvcore-original-unpacked dist/xvcore-narrow
-          (cd dist && sha256sum xvcore-* SIZES.txt BUILD-MANIFEST.txt > SHA256SUMS)
+          python3 openwrt-ram/fixture.py qemu dist/xvcore-original-upx dist/xvcore-original-unpacked dist/xvcore-narrow dist/xvcore-narrow-upx
+          (cd dist && sha256sum xvcore-* SIZES.txt BUILD-MANIFEST.txt UPX-VERSION.txt > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
           name: xvcore-openwrt-ram-experiment
@@ -75,7 +83,7 @@ jobs:
           set -eux
           (cd dist && sha256sum -c SHA256SUMS)
           chmod +x dist/xvcore-*
-          python3 openwrt-ram/benchmark.py memory dist/xvcore-original-upx dist/xvcore-original-unpacked dist/xvcore-narrow
+          python3 openwrt-ram/benchmark.py memory dist/xvcore-original-upx dist/xvcore-original-unpacked dist/xvcore-narrow dist/xvcore-narrow-upx
       - uses: actions/upload-artifact@v4
         with:
           name: xvcore-native-arm64-memory-results
