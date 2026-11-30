@@ -1,0 +1,34 @@
+name: Retire superseded iOS B80 run
+on:
+  push:
+    branches: [ops/retire-ios-b80-for-b81]
+    paths: ['.github/workflows/retire-ios-b80.yml']
+permissions:
+  actions: write
+  contents: read
+jobs:
+  cancel:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Confirm B81 has independently acquired verified B80 framework and cancel only superseded iOS run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/actions/runs/46417392967" | jq -e '.head_branch == "build/b80-sniff-guard-lx40" and .head_sha == "f4796157eca73824c2200be4e508cbe68a19dff2"' >/dev/null
+          gh api "repos/$GH_REPO/actions/runs/46423205704" | jq -e '.head_branch == "build/b81-lx40-only-alpha65" and .head_sha == "4c7c5936b0939eec750192ff800612f60c5aad94" and (.status == "in_progress" or .conclusion == "success")' >/dev/null
+          gh api "repos/$GH_REPO/actions/runs/46423205704/jobs" | jq -e 'any(.jobs[]; .name == "build" and any(.steps[]; .name == "Verify framework and source provenance" and .conclusion == "success"))' >/dev/null
+          status="$(gh api "repos/$GH_REPO/actions/runs/46417392967" --jq .status)"
+          if [ "$status" != completed ]; then
+            gh api --method POST "repos/$GH_REPO/actions/runs/46417392967/cancel"
+          fi
+          for i in $(seq 1 30); do
+            status="$(gh api "repos/$GH_REPO/actions/runs/46417392967" --jq .status)"
+            if [ "$status" = completed ]; then
+              gh api "repos/$GH_REPO/actions/runs/46417392967" --jq '{status,conclusion}'
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1
