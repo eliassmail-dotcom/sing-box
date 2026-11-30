@@ -1,0 +1,3 @@
+# xv SPEC126 opt-in on LX40
+
+Per URLTest group: `degradation_detection: true`, valid only with fastest and tolerance:false. Omitted/false preserves native LX40. Confirm suspicion strictly >2x with one additional probe; measure alternatives afresh, move only for >1.5x improvement. Separate TCP/UDP eligibility, guard and penalty precedence, preserve SPEC168 single request for nested groups. No change to Smart parent priority tiers, ordered failover or balancer. Candidate only; B79 release remains untouched. Cloud and local generator integration must be pinned to a subsequent tested core version.

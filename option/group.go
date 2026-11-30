@@ -30,6 +30,8 @@ type URLTestOutboundOptions struct {
 	// LX: opt-in passive stall diagnostics, short node quarantine and suspect dial pacing.
 	// Disabled by default; only least_test/failover (not round_robin).
 	PassiveGuard bool `json:"passive_guard,omitempty"`
+	// xv: SPEC 126 opt-in; only fastest with tolerance:false.
+	DegradationDetection bool `json:"degradation_detection,omitempty"`
 }
 
 // URLTestBalancerOptions configures round_robin: a fixed-size pool of live nodes, lazily

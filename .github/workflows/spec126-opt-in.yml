@@ -1,0 +1,30 @@
+name: xv SPEC126 opt-in core candidate
+on:
+  push:
+    branches: [feature/spec126-opt-in-lx40]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+          fetch-depth: 0
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Full core build and regression
+        env:
+          GOFLAGS: '-mod=readonly'
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          tags="$(make -f Makefile.lx -s lx-print-tags)"
+          go build -ldflags '-checklinkname=0' -tags "$tags" ./...
+          go test -race -count=20 -timeout=20m -ldflags '-checklinkname=0' -tags "$tags" -run '^Test(Degrade_|Tick_)' ./protocol/group/
+          go test -race -count=1 -timeout=15m -ldflags '-checklinkname=0' -tags "$tags" ./protocol/group/... ./option/ ./daemon/ ./experimental/libbox/... ./route/... ./dns/...

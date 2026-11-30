@@ -35,6 +35,7 @@ import (
 // lxURLTest is the lx state of URLTest, embedded by value: a zero URLTest (tests)
 // is a least_test group with no nil checks needed.
 type lxURLTest struct {
+	degradationDetection bool // xv: optional SPEC 126 for hold only
 	balancer                   *balancer // SPEC 019 — nil outside the balancer mode
 	hold                       bool      // SPEC 116 — the fastest node is held until it fails (tolerance: false)
 	ordered                    bool      // SPEC 168 — failover: the first live member in the order of the list
@@ -48,6 +49,7 @@ type lxURLTest struct {
 
 // lxURLTestGroup is the lx state of URLTestGroup, embedded by value for the same reason.
 type lxURLTestGroup struct {
+	degradationDetection bool // xv: optional SPEC 126 for hold only
 	hold                       bool // fastest with tolerance:false; also used by policy test fixtures
 	links                      []string
 	tolerancePercent           uint8
@@ -106,6 +108,9 @@ func (s *URLTest) initLx(logger log.ContextLogger, options option.URLTestOutboun
 	if mode == C.URLTestModeBalancer && options.Tolerance.Hold() {
 		logger.Warn("urltest: tolerance: false is not used in balancer mode")
 	}
+	if options.DegradationDetection && (mode != C.URLTestModeFastest || !options.Tolerance.Hold()) {
+		return E.New("urltest: degradation_detection requires fastest with tolerance: false")
+	}
 	if options.PassiveGuard && (balancer != nil || mode == C.URLTestModeFailover) {
 		return E.New("urltest: passive_guard requires fastest mode")
 	}
@@ -158,6 +163,7 @@ func (s *URLTest) initLx(logger log.ContextLogger, options option.URLTestOutboun
 	}
 	s.balancer = balancer
 	s.hold = mode == C.URLTestModeFastest && options.Tolerance.Hold()
+	s.degradationDetection = options.DegradationDetection
 	s.ordered = mode == C.URLTestModeFailover
 	s.links = append([]string(nil), options.URLs...)
 	s.tolerancePercent = options.TolerancePercent
@@ -181,6 +187,7 @@ func (s *URLTest) startLx(group *URLTestGroup) {
 	group.balancer = s.balancer                                                       // SPEC 019 — the health-check drives the pool through it
 	group.groupTag = s.Tag()                                                          // SPEC 020 — probe gating needs the group's own tag
 	group.hold = s.hold
+	group.degradationDetection = s.degradationDetection
 	group.links = append([]string(nil), s.links...)
 	group.tolerancePercent, group.minHold = s.tolerancePercent, s.minHold
 	group.passiveGuard = s.passiveGuard

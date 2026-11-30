@@ -11,7 +11,8 @@ package group
 //   - a held node that stops answering escalates the tick to a run over the
 //     other nodes, and the failed network moves to the fastest live node; the
 //     network whose held node still answers keeps it;
-//   - a node that answers is held however slowly it answers (H4);
+//   - a node that answers is held however slowly it answers (H4), unless
+//     the explicit xv SPEC 126 degradation_detection option is enabled;
 //   - a "path dead" dial failure moves the selection through the SPEC 054
 //     machinery (penaltyFailoverDial → moveSelection), unchanged;
 //   - a forced run (manual URLTest, SPEC 054 valve) tests all nodes and
@@ -22,6 +23,7 @@ package group
 
 import (
 	"context"
+	"time"
 
 	"github.com/sagernet/sing-box/adapter"
 	N "github.com/sagernet/sing/common/network"
@@ -49,6 +51,7 @@ func (g *URLTestGroup) holdCheck(ctx context.Context, fresh bool) map[string]uin
 	held := g.holdHeld()
 	result := make(map[string]uint16)
 	failed := make(map[string]bool, len(held))
+	confirmed := make(map[string]string, len(held))
 	if len(held) > 0 {
 		result = g.testNodes(ctx, held, !fresh)
 		if ctx.Err() != nil {
@@ -59,23 +62,64 @@ func (g *URLTestGroup) holdCheck(ctx context.Context, fresh bool) map[string]uin
 				failed[node.Tag()] = true
 			}
 		}
-		if len(failed) == 0 {
+		// Only the scheduled hold run may trigger degradation recovery.
+		// Complaints retain SPEC168 failure semantics.
+		if fresh && g.degradationDetection {
+			for _, node := range held {
+				if failed[node.Tag()] || !g.holdDegraded(node) {
+					continue
+				}
+				for tag, delay := range g.probeNow(withSingleRequestLx(ctx), node) {
+					result[tag] = delay
+				}
+				if ctx.Err() != nil {
+					return result
+				}
+				leaf := RealTag(node, N.NetworkTCP)
+				if g.history.LoadURLTestHistory(leaf) == nil {
+					failed[node.Tag()] = true
+				} else if g.holdDegraded(node) {
+					confirmed[node.Tag()] = leaf
+				}
+			}
+		}
+		if len(failed) == 0 && len(confirmed) == 0 {
 			return result
 		}
 	}
 	// Escalation: the failed held node was just probed, skip it in the full run.
 	others := make([]adapter.Outbound, 0, len(g.outbounds))
 	for _, detour := range g.outbounds {
-		if !failed[detour.Tag()] {
+		if !failed[detour.Tag()] && confirmed[detour.Tag()] == "" {
 			others = append(others, detour)
 		}
 	}
-	for tag, delay := range g.testNodes(ctx, others, false) {
+	var alternatives map[string]uint16
+	if len(confirmed) > 0 {
+		// SPEC 126 requires freshly measured alternatives, not cached results.
+		// SPEC 168: one request through nested groups, no recursive forced run.
+		alternatives = g.testNodes(withSingleRequestLx(ctx), others, true)
+		g.lastTickRunEnd.Store(rrClock(time.Now()))
+	} else {
+		alternatives = g.testNodes(ctx, others, false)
+	}
+	for tag, delay := range alternatives {
 		result[tag] = delay
 	}
-	// reselect=false: the network whose held node still answers keeps it; the
-	// failed one (no history any more) moves to the fastest live node.
-	if g.performSelectionUpdate(false) {
+	if ctx.Err() != nil {
+		return result
+	}
+	// Scope confirmed degradation to this selection update: no shared transient
+	// flag can leak into unrelated dial, complaint or manual-selection paths.
+	var changed bool
+	if len(confirmed) > 0 {
+		changed = g.performSelectionUpdateWith(false, func(network string, reselect bool) (adapter.Outbound, bool) {
+			return g.holdSelectDegradation(network, reselect, confirmed, alternatives)
+		})
+	} else {
+		changed = g.performSelectionUpdate(false)
+	}
+	if changed {
 		g.history.NotifyUpdated()
 	}
 	return result

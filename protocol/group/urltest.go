@@ -709,12 +709,16 @@ func (g *URLTestGroup) performUpdateCheck() bool {
 } // lx: SPEC 116
 
 func (g *URLTestGroup) performSelectionUpdate(reselect bool) bool {
+	return g.performSelectionUpdateWith(reselect, g.selectForUpdate)
+}
+
+func (g *URLTestGroup) performSelectionUpdateWith(reselect bool, selectFor func(string, bool) (adapter.Outbound, bool)) bool {
 	g.updateAccess.Lock()
 	defer g.updateAccess.Unlock()
 	var updated, changed bool
 	for _, network := range []string{N.NetworkTCP, N.NetworkUDP} {
 		expected := g.selectedForNetworkLx(network)
-		outbound, exists := g.selectForUpdate(network, reselect)
+		outbound, exists := selectFor(network, reselect)
 		if outbound == nil {
 			continue
 		}
