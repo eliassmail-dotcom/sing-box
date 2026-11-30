@@ -19,7 +19,7 @@ func TestLXAdaptiveThresholdKeepsLegacyUntilEnabled(t *testing.T) {
 	current := newFailoverNode("current", 0)
 	alternative := newFailoverNode("alternative", 0)
 	g := newFailoverTestGroup(t, current, alternative)
-	g.failover = false
+	g.hold = false
 	g.tolerance = 175
 	g.setSelectedTCPLx(current)
 	g.history.StoreURLTestHistory("current", &adapter.URLTestHistory{Time: time.Now(), Delay: 150})
@@ -43,7 +43,7 @@ func TestLXMinimumHoldAndFailureBypass(t *testing.T) {
 	a := newFailoverNode("a", 0)
 	b := newFailoverNode("b", 0)
 	g := newFailoverTestGroup(t, a, b)
-	g.failover = false
+	g.hold = false
 	g.tolerance = 175
 	g.tolerancePercent = 30
 	g.minHold = 30 * time.Second
@@ -69,7 +69,7 @@ func TestLXPriorityRecoveryBypassesHold(t *testing.T) {
 	base := newFailoverNode("base", 0)
 	white := newFailoverNode("white", 0)
 	g := newFailoverTestGroup(t, base, white)
-	g.failover = false
+	g.hold = false
 	g.priorityOutbounds = map[string]bool{"base": true}
 	g.minHold = 30 * time.Second
 	g.setSelectedTCPLx(white)
@@ -152,7 +152,7 @@ func TestLXURLTestTwoEndpointsKeepsAlive(t *testing.T) {
 	defer server.Close()
 	node := newFailoverNode("only", 0)
 	g := newFailoverTestGroup(t, node)
-	g.failover = false
+	g.hold = false
 	node.addr = server.Listener.Addr().String()
 	g.links = []string{server.URL + "/bad", server.URL + "/good"}
 	if _, err := g.URLTest(context.Background()); err != nil {

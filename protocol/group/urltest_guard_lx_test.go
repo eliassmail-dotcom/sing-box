@@ -144,7 +144,7 @@ func TestLXGuardSelectionSkipsQuarantine(t *testing.T) {
 	a := newFailoverNode("base", 0)
 	b := newFailoverNode("white", 0)
 	g := newFailoverTestGroup(t, a, b)
-	g.failover = false
+	g.hold = false
 	g.passiveGuard = newLXPassiveGuard()
 	g.priorityOutbounds = map[string]bool{"base": true}
 	g.history.StoreURLTestHistory("base", &adapter.URLTestHistory{Time: time.Now(), Delay: 10})
@@ -159,9 +159,9 @@ func TestLXGuardSelectionSkipsQuarantine(t *testing.T) {
 	if got := g.pickForDialNode(N.NetworkTCP); got != b {
 		t.Fatalf("quarantined preferred node must yield to fallback: %v", got)
 	}
-	g.failover = true
+	g.hold = true
 	g.priorityOutbounds = nil
-	if got, _ := g.failoverSelect(N.NetworkTCP, false); got != b {
+	if got, _ := g.holdSelect(N.NetworkTCP, false); got != b {
 		t.Fatalf("failover must release a quarantined hold: %v", got)
 	}
 }
@@ -170,7 +170,7 @@ func TestLXGuardColdStartSkipsQuarantinedNode(t *testing.T) {
 	a := newFailoverNode("a", 0)
 	b := newFailoverNode("b", 0)
 	g := newFailoverTestGroup(t, a, b)
-	g.failover = false
+	g.hold = false
 	g.passiveGuard = newLXPassiveGuard()
 	g.setSelectedTCPLx(a)
 	for _, site := range []string{"site1", "site2", "site3"} {

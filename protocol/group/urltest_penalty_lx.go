@@ -258,19 +258,19 @@ func (g *URLTestGroup) pickForDialNode(network string) adapter.Outbound {
 		preferred, _ := g.selectPriority(network)
 		return preferred
 	}
-	if g.failover {
+	if g.hold {
 		// Keep a healthy held variant. If its history was invalidated by
 		// another group, use the already healthy reserve instead of hiding
 		// the whole logical node from its parent priority pool.
 		expected := g.selectedForNetworkLx(network)
-		selected, fresh := g.failoverSelect(network, false)
+		selected, fresh := g.holdSelect(network, false)
 		if fresh && selected != nil && selected != expected {
 			if _, applied := g.updateSelectedLx(network, expected, selected, true); applied {
 				invalidateReachability(g.ctx)
 				g.history.NotifyUpdated()
 			} else {
 				// A concurrent health update or another dial won the race.
-				selected, _ = g.failoverSelect(network, false)
+				selected, _ = g.holdSelect(network, false)
 			}
 		}
 		return selected

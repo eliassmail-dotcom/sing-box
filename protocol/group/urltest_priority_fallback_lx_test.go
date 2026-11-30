@@ -19,7 +19,7 @@ func TestPriorityFallback_BasePreferredFailAndRecover(t *testing.T) {
 	base := newFailoverNode("base", 110*time.Millisecond)
 	white := newFailoverNode("white", 10*time.Millisecond)
 	g := newFailoverTestGroup(t, base, white)
-	g.failover = false
+	g.hold = false
 	g.priorityOutbounds = map[string]bool{"base": true}
 	if got, fresh := g.selectPriority(N.NetworkTCP); got == nil || got.Tag() != "base" || fresh {
 		t.Fatalf("cold start must choose base, got %v fresh %v", got, fresh)
@@ -52,7 +52,7 @@ func TestPriorityFallback_AnyHealthyBaseBeatsFasterWhite(t *testing.T) {
 	baseB := newFailoverNode("base-b", 120*time.Millisecond)
 	white := newFailoverNode("white", 10*time.Millisecond)
 	g := newFailoverTestGroup(t, baseA, baseB, white)
-	g.failover = false
+	g.hold = false
 	g.priorityOutbounds = map[string]bool{"base-a": true, "base-b": true}
 
 	if _, err := g.URLTest(context.Background()); err != nil {
@@ -83,7 +83,7 @@ func TestPriorityFallback_NoPrimaryAndNoBackupKeepsColdStart(t *testing.T) {
 	base := newFailoverNode("base", 0)
 	white := newFailoverNode("white", 0)
 	g := newFailoverTestGroup(t, base, white)
-	g.failover = false
+	g.hold = false
 	g.priorityOutbounds = map[string]bool{"base": true}
 	base.setErr(context.DeadlineExceeded)
 	white.setErr(context.DeadlineExceeded)
@@ -100,7 +100,7 @@ func TestPriorityFallback_DialPickUsesPriorityAndNoInterruptFlag(t *testing.T) {
 	base := newFailoverNode("base", 0)
 	white := newFailoverNode("white", 0)
 	g := newFailoverTestGroup(t, base, white)
-	g.failover = false
+	g.hold = false
 	g.priorityOutbounds = map[string]bool{"base": true}
 	g.history.StoreURLTestHistory("base", &adapter.URLTestHistory{Time: time.Now(), Delay: 500})
 	g.history.StoreURLTestHistory("white", &adapter.URLTestHistory{Time: time.Now(), Delay: 10})
@@ -116,7 +116,7 @@ func TestPriorityFallback_PenaltyRankingWithinBaseTier(t *testing.T) {
 	baseStable := newFailoverNode("base-stable", 0)
 	white := newFailoverNode("white", 0)
 	g := newFailoverTestGroup(t, baseFast, baseStable, white)
-	g.failover = false
+	g.hold = false
 	g.priorityOutbounds = map[string]bool{"base-fast": true, "base-stable": true}
 	for _, item := range []struct {
 		tag   string
@@ -153,7 +153,7 @@ func TestPriorityFallback_SelectedOutboundReadWriteRace(t *testing.T) {
 		defer wg.Done()
 		for i := 0; i < 20000; i++ {
 			g.selectedLx()
-			g.failoverHeld()
+			g.holdHeld()
 		}
 	}()
 	wg.Wait()
@@ -187,7 +187,7 @@ func TestPriorityFallback_ThreeTierFailureRecoveryAndRotation(t *testing.T) {
 	chainB := newFailoverNode("chain-b", 90*time.Millisecond)
 	white := newFailoverNode("white", 5*time.Millisecond)
 	g := newFailoverTestGroup(t, base, chainA, chainB, white)
-	g.failover = false
+	g.hold = false
 	g.priorityOutbounds = map[string]bool{"base": true}
 	g.secondaryPriorityOutbounds = map[string]bool{"chain-a": true, "chain-b": true}
 	check := func(want *failoverNode) {

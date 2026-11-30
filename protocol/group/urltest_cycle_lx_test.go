@@ -22,7 +22,7 @@ func lxAlive(g *URLTestGroup, tag string, delay uint16) {
 func TestLXCycleNextNodeRotatesAndHolds(t *testing.T) {
 	a, b, c := newFailoverNode("a", 0), newFailoverNode("b", 0), newFailoverNode("c", 0)
 	g := newFailoverTestGroup(t, a, b, c)
-	g.failover = false
+	g.hold = false
 	g.tolerance = 175
 	g.setSelectedTCPLx(a)
 	g.setSelectedUDPLx(a)
@@ -53,7 +53,7 @@ func TestLXCycleNextNodeRotatesAndHolds(t *testing.T) {
 func TestLXCycleNoHealthyAlternative(t *testing.T) {
 	a, b := newFailoverNode("a", 0), newFailoverNode("b", 0)
 	g := newFailoverTestGroup(t, a, b)
-	g.failover = false
+	g.hold = false
 	g.setSelectedTCPLx(a)
 	lxAlive(g, "a", 60)
 	_, err := g.cycleNode(0)
@@ -68,7 +68,7 @@ func TestLXCycleNoHealthyAlternative(t *testing.T) {
 func TestLXCycleAvoidsQuarantinedAlternative(t *testing.T) {
 	a, b := newFailoverNode("a", 0), newFailoverNode("b", 0)
 	g := newFailoverTestGroup(t, a, b)
-	g.failover = false
+	g.hold = false
 	g.passiveGuard = newLXPassiveGuard()
 	g.setSelectedTCPLx(a)
 	lxAlive(g, "a", 60)
@@ -88,7 +88,7 @@ func TestLXCycleAvoidsQuarantinedAlternative(t *testing.T) {
 func TestLXCycleDeadCurrentToOnlyLiveAlternative(t *testing.T) {
 	dead, alive := newFailoverNode("dead", 0), newFailoverNode("alive", 0)
 	g := newFailoverTestGroup(t, dead, alive)
-	g.failover = false
+	g.hold = false
 	g.setSelectedTCPLx(dead)
 	lxAlive(g, "alive", 110)
 	got, err := g.cycleNode(0)
@@ -111,7 +111,7 @@ func lxNestedURLTest(t *testing.T, tag string, nodes ...*failoverNode) (*URLTest
 		t.Fatal(err)
 	}
 	g := newFailoverTestGroup(t, nodes...)
-	g.failover = false
+	g.hold = false
 	s := outbound.(*URLTest)
 	s.group = g
 	return s, g
@@ -184,7 +184,7 @@ func TestB50StaleHealthSelectionDoesNotUndoFallback(t *testing.T) {
 func TestB54PriorityProviderPairRetainsFailoverAndTier(t *testing.T) {
 	a, backup := newFailoverNode("primary", 0), newFailoverNode("backup", 0)
 	pair, child := lxNestedURLTest(t, "provider", a, backup)
-	child.failover = true
+	child.hold = true
 	white := newFailoverNode("white", 0)
 	history := urltest.NewHistoryStorage()
 	child.history = history
@@ -225,7 +225,7 @@ func TestB54PriorityProviderPairRetainsFailoverAndTier(t *testing.T) {
 func TestB54PriorityRotationKeepsProviderVariantsPrivate(t *testing.T) {
 	a, backup := newFailoverNode("primary", 0), newFailoverNode("backup", 0)
 	pair, child := lxNestedURLTest(t, "provider", a, backup)
-	child.failover = true
+	child.hold = true
 	peer, white := newFailoverNode("peer", 0), newFailoverNode("white", 0)
 	history := urltest.NewHistoryStorage()
 	child.history = history

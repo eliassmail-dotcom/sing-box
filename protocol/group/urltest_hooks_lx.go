@@ -12,16 +12,17 @@ package group
 
 import (
 	"context"
+	"net"
 	"net/url"
 	"slices"
 	"strings"
-	"net"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/common/lxtrace"
+	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing/common"
@@ -34,36 +35,39 @@ import (
 // lxURLTest is the lx state of URLTest, embedded by value: a zero URLTest (tests)
 // is a least_test group with no nil checks needed.
 type lxURLTest struct {
-	balancer *balancer // SPEC 019 — nil for least_test (default)
-	failover bool      // SPEC 116 — mode: failover
-	links []string
-	tolerancePercent uint8
-	minHold time.Duration
-	passiveGuard *lxPassiveGuard
-	priorityOutbounds map[string]bool
+	balancer                   *balancer // SPEC 019 — nil outside the balancer mode
+	hold                       bool      // SPEC 116 — the fastest node is held until it fails (tolerance: false)
+	ordered                    bool      // SPEC 168 — failover: the first live member in the order of the list
+	links                      []string
+	tolerancePercent           uint8
+	minHold                    time.Duration
+	passiveGuard               *lxPassiveGuard
+	priorityOutbounds          map[string]bool
 	secondaryPriorityOutbounds map[string]bool
 }
 
 // lxURLTestGroup is the lx state of URLTestGroup, embedded by value for the same reason.
 type lxURLTestGroup struct {
-	links []string
-	tolerancePercent uint8
-	minHold time.Duration
-	lastSwitchTCP atomic.Int64
-	lastSwitchUDP atomic.Int64
-	manualHold atomic.Pointer[lxManualHold]
-	selectionWriter sync.Mutex // all writes; readers keep upstream atomic loads
-	passiveGuard *lxPassiveGuard
-	priorityOutbounds map[string]bool
+	hold                       bool // fastest with tolerance:false; also used by policy test fixtures
+	links                      []string
+	tolerancePercent           uint8
+	minHold                    time.Duration
+	lastSwitchTCP              atomic.Int64
+	lastSwitchUDP              atomic.Int64
+	manualHold                 atomic.Pointer[lxManualHold]
+	selectionWriter            sync.Mutex // all writes; readers keep upstream atomic loads
+	passiveGuard               *lxPassiveGuard
+	priorityOutbounds          map[string]bool
 	secondaryPriorityOutbounds map[string]bool
-	cancel         context.CancelFunc        // 050 — Close cancels an in-flight run
-	lastSelected   common.TypedValue[string] // SPEC 019 — Now() in balanced modes
-	balancer       *balancer                 // SPEC 019 — round_robin pool; nil for least_test
-	groupTag       string                    // SPEC 020 — set by URLTest.Start (probe gating)
-	failover       bool                      // SPEC 116 — set by URLTest.Start
-	lastTickRunEnd atomic.Int64              // SPEC 125 — end of the last non-forced probe run, a monotonic rrClock reading
-	failoverSlow   atomic.Pointer[tagSet]    // SPEC 126 — confirmed-slow held tags during a failover reselect
-	reachability   adapter.ReachabilityReporter
+	cancel                     context.CancelFunc        // 050 — Close cancels an in-flight run
+	lastSelected               common.TypedValue[string] // SPEC 019 — Now() in balanced modes
+	balancer                   *balancer                 // SPEC 019 — round_robin pool; nil for least_test
+	groupTag                   string                    // SPEC 020 — set by URLTest.Start (probe gating)
+	policy                     modePolicy                // SPEC 168 — the mode of the group, set by URLTest.Start; nil is fastest
+	lastTickRunEnd             atomic.Int64              // SPEC 125 — end of the last non-forced probe run, a monotonic rrClock reading
+	complaints                 complaintLimits           // SPEC 168 — the last probe of a member by a complaint
+	runs                       runGate                   // SPEC 168 — the run in flight and the last forced one
+	reachability               adapter.ReachabilityReporter
 	// SPEC 054 — penalty failover (least_test): tag → счётчик отказов «путь
 	// мёртв»; сброс только доказательством жизни (успешный дайл / ответ на пробу).
 	// forcedRetestRunning + lastForcedRetest — уровень-триггер аварийного
@@ -75,23 +79,35 @@ type lxURLTestGroup struct {
 
 // --- URLTest ---------------------------------------------------------------------
 
-// initLx reads the lx modes of the options (NewURLTest): SPEC 019 round_robin
-// balancer (nil keeps least_test) and SPEC 116 failover, which holds the working
-// node until it fails.
+// initLx reads the mode of the group from the options (NewURLTest, SPEC 168):
+// the balancer of SPEC 019, the hold of SPEC 116 (fastest with tolerance: false)
+// and the ordered failover.
 func (s *URLTest) initLx(logger log.ContextLogger, options option.URLTestOutboundOptions) error {
+	mode, former, err := urltestMode(options.Mode)
+	if err != nil {
+		return err
+	}
+	if former {
+		logger.Warn("urltest: mode ", options.Mode, " is the former name of ", mode, "; write mode: ", mode)
+	}
 	balancer, err := newBalancer(options)
 	if err != nil {
 		return err
 	}
 	if warnLegacyTolerance(balancer, options) {
-		logger.Warn("urltest: tolerance is ignored in round_robin mode; use balancer.pool_tolerance")
+		logger.Warn("urltest: tolerance is not used in balancer mode; use balancer.pool_tolerance")
 	}
 	if balancer == nil && options.Balancer != nil {
-		return E.New("urltest: balancer is only valid with mode: round_robin")
+		return E.New("urltest: balancer is only valid with mode: balancer")
 	}
-	failover := isFailoverMode(options)
-	if options.PassiveGuard && balancer != nil {
-		return E.New("urltest: passive_guard is not supported with round_robin")
+	if mode == C.URLTestModeFailover && options.Tolerance != nil {
+		logger.Warn("urltest: tolerance is not used in failover mode")
+	}
+	if mode == C.URLTestModeBalancer && options.Tolerance.Hold() {
+		logger.Warn("urltest: tolerance: false is not used in balancer mode")
+	}
+	if options.PassiveGuard && (balancer != nil || mode == C.URLTestModeFailover) {
+		return E.New("urltest: passive_guard requires fastest mode")
 	}
 	if options.TolerancePercent > 100 {
 		return E.New("urltest: tolerance_percent must be 0..100")
@@ -99,8 +115,8 @@ func (s *URLTest) initLx(logger log.ContextLogger, options option.URLTestOutboun
 	if options.MinHold < 0 || time.Duration(options.MinHold) > 10*time.Minute {
 		return E.New("urltest: min_hold must be between 0 and 10m")
 	}
-	if (failover || balancer != nil) && (options.TolerancePercent != 0 || options.MinHold != 0) {
-		return E.New("urltest: adaptive threshold and min_hold apply only to least_test")
+	if (mode != C.URLTestModeFastest || options.Tolerance.Hold()) && (options.TolerancePercent != 0 || options.MinHold != 0) {
+		return E.New("urltest: adaptive threshold and min_hold apply only to fastest with numeric tolerance")
 	}
 	if len(options.URLs) > 3 {
 		return E.New("urltest: urls supports at most 3 endpoints")
@@ -117,8 +133,8 @@ func (s *URLTest) initLx(logger log.ContextLogger, options option.URLTestOutboun
 			return E.New("urltest: duplicate URLTest endpoint: ", endpoint)
 		}
 	}
-	if (len(options.PriorityOutbounds) > 0 || len(options.SecondaryPriorityOutbounds) > 0) && (failover || balancer != nil) {
-		return E.New("urltest: priority_outbounds is only valid with least_test mode")
+	if (len(options.PriorityOutbounds) > 0 || len(options.SecondaryPriorityOutbounds) > 0) && (mode != C.URLTestModeFastest || options.Tolerance.Hold()) {
+		return E.New("urltest: priority_outbounds is only valid with fastest and numeric tolerance")
 	}
 	primary := make(map[string]bool, len(options.PriorityOutbounds))
 	for _, preferred := range options.PriorityOutbounds {
@@ -140,10 +156,9 @@ func (s *URLTest) initLx(logger log.ContextLogger, options option.URLTestOutboun
 		}
 		secondary[member] = true
 	}
-	if warnFailoverTolerance(failover, options) {
-		logger.Warn("urltest: tolerance is ignored in failover mode")
-	}
-	s.balancer, s.failover = balancer, failover
+	s.balancer = balancer
+	s.hold = mode == C.URLTestModeFastest && options.Tolerance.Hold()
+	s.ordered = mode == C.URLTestModeFailover
 	s.links = append([]string(nil), options.URLs...)
 	s.tolerancePercent = options.TolerancePercent
 	s.minHold = time.Duration(options.MinHold)
@@ -165,28 +180,21 @@ func (s *URLTest) startLx(group *URLTestGroup) {
 	group.reachability = service.FromContext[adapter.ReachabilityReporter](group.ctx) // SPEC 020 — probe gating
 	group.balancer = s.balancer                                                       // SPEC 019 — the health-check drives the pool through it
 	group.groupTag = s.Tag()                                                          // SPEC 020 — probe gating needs the group's own tag
-	group.failover = s.failover                                                       // SPEC 116
+	group.hold = s.hold
 	group.links = append([]string(nil), s.links...)
 	group.tolerancePercent, group.minHold = s.tolerancePercent, s.minHold
 	group.passiveGuard = s.passiveGuard
 	group.priorityOutbounds, group.secondaryPriorityOutbounds = s.priorityOutbounds, s.secondaryPriorityOutbounds
-	s.rrStart(group)                                                                  // SPEC 019, SPEC 138 — the pool and its self-heal
+	group.policy = s.newModePolicy(group) // SPEC 168 — the mode of the group
+	s.rrStart(group)                      // SPEC 019, SPEC 138 — the pool and its self-heal
+	s.warnOrderedUDP(group)               // SPEC 168 — a failover member that cannot open UDP
 }
 
 // selectedNowLx is the node Selected reports before the upstream Select fallback:
 // in round_robin the last pick (SPEC 019 — no single selected node), otherwise
 // the cached selection read under its guard (SPEC 139).
 func (s *URLTest) selectedNowLx(network string) adapter.Outbound {
-	if s.balancer != nil {
-		if selected, loaded := s.outbound.Outbound(s.group.lastSelected.Load()); loaded {
-			return selected
-		}
-	}
-	selectedTCP, selectedUDP := s.group.selectedLx()
-	if network == N.NetworkUDP {
-		return selectedUDP
-	}
-	return selectedTCP
+	return s.pol().selectedNow(network)
 }
 
 // pickLx is the pick of a dial or a listen: round_robin picks per connection and
@@ -195,17 +203,23 @@ func (s *URLTest) selectedNowLx(network string) adapter.Outbound {
 // the normal one is upstream's cache, else Select), traced as the group stage
 // (SPEC 139). network is passed as the caller got it.
 func (s *URLTest) pickLx(ctx context.Context, network string, destination M.Socksaddr) (adapter.Outbound, rrPick) {
-	if s.balancer != nil {
-		return s.selectBalanced(ctx, network, destination)
-	}
-	return s.group.pickForDial(ctx, N.NetworkName(network)), rrPick{}
+	return s.pol().pick(ctx, network, destination)
 }
 
 // dialStartLx resolves the pick through the chain hook (SPEC 165: the
 // carrier record and a picked direct under a chain hop) and
 // returns the context of the open: a round_robin open in flight is tracked and the
 // dead verdict cancels it (SPEC 138). Only the open gets that context.
-func (s *URLTest) dialStartLx(ctx context.Context, outbound adapter.Outbound, picked *rrPick) (adapter.Outbound, context.Context, error) {
+//
+// SPEC 168, U2 — a UDP open through a member that does not declare UDP is refused
+// here, before the node is asked: nothing is probed and nothing is erased. A
+// routed flow does not get this far — the router checks the network of the node
+// the group points at and refuses with its own error.
+func (s *URLTest) dialStartLx(ctx context.Context, network string, outbound adapter.Outbound, picked *rrPick) (adapter.Outbound, context.Context, error) {
+	if N.NetworkName(network) == N.NetworkUDP && !supportsNetwork(outbound, N.NetworkUDP) {
+		s.logger.InfoContext(ctx, "urltest: ", outbound.Tag(), " does not support UDP")
+		return nil, nil, E.New("UDP is not supported by outbound: ", outbound.Tag())
+	}
 	leafCtx, leaf, err := adapter.ResolveChainLeaf(ctx, outbound)
 	if err != nil {
 		return nil, nil, err
@@ -217,9 +231,7 @@ func (s *URLTest) dialStartLx(ctx context.Context, outbound adapter.Outbound, pi
 // node (SPEC 054, a probe excepted — SPEC 139); round_robin watches for the first
 // byte (SPEC 138).
 func (s *URLTest) dialedLx(ctx context.Context, network string, destination M.Socksaddr, outbound adapter.Outbound, conn net.Conn, picked rrPick) net.Conn {
-	if s.balancer == nil {
-		s.group.penaltyResetOnDial(ctx, RealTag(outbound, N.NetworkTCP))
-	}
+	conn = s.pol().dialed(ctx, network, outbound, conn, picked)
 	if s.passiveGuard != nil && N.NetworkName(network) == N.NetworkTCP && !lxtrace.IsProbe(ctx) {
 		conn = s.group.guardedConn(RealTag(outbound, N.NetworkTCP), destination.String(), conn)
 	}
@@ -238,27 +250,14 @@ func (s *URLTest) dialedLx(ctx context.Context, network string, destination M.So
 // background check of the node; only the check's verdict and the health-check
 // change history and pool membership.
 func (s *URLTest) dialFailedLx(ctx context.Context, network string, destination M.Socksaddr, outbound adapter.Outbound, err error, picked rrPick) (net.Conn, bool) {
-	if s.balancer == nil {
-		conn, fallback, ok := s.group.penaltyFailoverDial(ctx, N.NetworkName(network), destination, outbound, err)
-		if ok {
-			s.logger.InfoContext(ctx, "lx penalty: failover to ", fallback.Tag())
-			if s.passiveGuard != nil && N.NetworkName(network) == N.NetworkTCP && !lxtrace.IsProbe(ctx) {
-				conn = s.group.guardedConn(RealTag(fallback, N.NetworkTCP), destination.String(), conn)
-			}
-		}
-		return conn, ok
-	}
-	return s.rrHealDial(ctx, network, destination, outbound, err, picked)
+	return s.pol().dialFailed(ctx, network, destination, outbound, err, picked)
 }
 
 // listenFailedLx takes a UDP open that failed: round_robin retries it once through
 // the next live slot that takes UDP and starts a background check of the node
 // (SPEC 138 §3.8); least_test has nothing more to do (penalties count TCP only).
 func (s *URLTest) listenFailedLx(ctx context.Context, destination M.Socksaddr, outbound adapter.Outbound, err error, picked rrPick) (net.PacketConn, bool) {
-	if s.balancer == nil {
-		return nil, false
-	}
-	return s.rrHealListen(ctx, destination, outbound, err, picked)
+	return s.pol().listenFailed(ctx, destination, outbound, err, picked)
 }
 
 // --- URLTestGroup ----------------------------------------------------------------
@@ -295,35 +294,19 @@ func (g *URLTestGroup) probeGatedLx() bool {
 //   - SPEC 116 — failover probes only the held nodes; a failure escalates to a full run.
 func (g *URLTestGroup) urlTestLx(ctx context.Context, force bool) (map[string]uint16, bool) {
 	if force {
-		if g.balancer != nil {
-			g.balancer.rrRunBegin(false, manualRunLx(ctx)) // SPEC 019 — a forced run with no answer lays out nothing (afterTestLx); the manual test erases history
-		}
-		return nil, false
+		return g.pol().forcedRun(ctx)
 	}
 	if g.tickTooSoon() {
 		return make(map[string]uint16), true
 	}
-	if g.balancer != nil {
-		return g.balancePool(ctx), true
-	}
-	if g.failover {
-		return g.failoverCheck(ctx), true
-	}
-	return nil, false
+	return g.pol().scheduledRun(ctx)
 }
 
 // afterTestLx follows the full run of urlTest: round_robin rebuilds the pool from
 // the fresh results when a probe of the run answered; the other modes update the selection, a forced run
 // re-selecting in failover (SPEC 116).
 func (g *URLTestGroup) afterTestLx(force bool) {
-	if g.balancer != nil {
-		if g.balancer.rrRunEnd() { // SPEC 019 — a run with no answer lays out nothing and lifts nothing
-			g.balancer.unverified.clear() // the run probed every node with its answer as the control
-			g.rebuildPool()
-		}
-		return
-	}
-	g.performSelectionUpdate(force) // urlTest notifies after it, as upstream
+	g.pol().afterFullRun(force)
 }
 
 // testNodes runs the URL test over the given outbounds (skipping fresh history unless
@@ -340,12 +323,15 @@ func (g *URLTestGroup) testNodes(ctx context.Context, outbounds []adapter.Outbou
 			// A quarantined leaf must not suppress probing the entire nested
 			// failover candidate: the child can still discover a healthy reserve.
 			nested, isNested := node.(*URLTest)
-			logicalChild := len(g.priorityOutbounds) > 0 && isNested && nested.group != nil && nested.group.failover
+			logicalChild := len(g.priorityOutbounds) > 0 && isNested && nested.group != nil && nested.group.hold
 			if logicalChild || g.guardAllows(RealTag(node, N.NetworkTCP)) {
 				eligible = append(eligible, node)
 			}
 		}
 		outbounds = eligible
+	}
+	if len(g.priorityOutbounds) > 0 {
+		ctx = withSmartChildProbeLx(ctx)
 	}
 	batch := g.rrBatchBegin(outbounds)
 	defer g.rrBatchEnd(batch)

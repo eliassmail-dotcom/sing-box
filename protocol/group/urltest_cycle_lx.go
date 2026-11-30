@@ -84,7 +84,7 @@ func (g *URLTestGroup) cycleNode(depth int) (string, error) {
 		if nested.group == nil {
 			return "", ErrLXNotRunning
 		}
-		if len(g.priorityOutbounds) == 0 || !nested.group.failover {
+		if len(g.priorityOutbounds) == 0 || !nested.group.hold {
 			return nested.group.cycleNode(depth + 1)
 		}
 	}
