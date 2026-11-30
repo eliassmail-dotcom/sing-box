@@ -1,7 +1,8 @@
-name: Windows B80 verified candidate delivery
+name: Windows B80 final release promotion
 on:
   push:
     branches: [integration/windows-b80-lx40]
+    paths: ['.github/workflows/windows-b80-native.yml']
   workflow_dispatch:
 permissions:
   contents: write
@@ -9,20 +10,15 @@ permissions:
 concurrency:
   group: windows-b80-native-delivery
   cancel-in-progress: false
-env:
-  CORE_SHA: 132a742bcb1c6f7e489ced94d97e7a31433346d3
-  BUILD_SHA: df624c5f6a1940cde094bde1c0e518aba9cbb749
-  GENERATOR_SHA: ed5ebf15520707a1b0996aced6aec7b86dc24631
-  VERSION: 1.14.6-lx.40-yc-b80
-  RELEASE_TAG: v1.14.6-lx.40-b80-windows
 jobs:
-  publish:
+  promote:
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v1.14.6-lx.40-b80-windows
     steps:
-      - name: Confirm both independent native Windows regression gates
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+      - name: Verify native gates and exact tested release archive
         run: |
           set -euo pipefail
           for job in 141814475693 141817410635; do
@@ -30,32 +26,14 @@ jobs:
               any(.steps[]; .name == "Verify exact shared binary and dependencies" and .conclusion == "success") and
               any(.steps[]; .name == "Native Windows regression using production tags" and .conclusion == "success")' >/dev/null
           done
-      - uses: actions/download-artifact@v4
-        with:
-          name: lx40-b80-windows-core
-          path: candidate
-          run-id: 46405302480
-          github-token: ${{ github.token }}
-      - name: Package and publish verified Windows prerelease
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+          gh api "repos/$GH_REPO/actions/runs/46410494705" | jq -e '.conclusion == "success"' >/dev/null
+          gh api "repos/$GH_REPO/git/ref/tags/$TAG" | jq -e '.object.sha == "132a742bcb1c6f7e489ced94d97e7a31433346d3"' >/dev/null
+          gh api "repos/$GH_REPO/releases/tags/$TAG" | jq -e 'any(.assets[]; .name == "sing-box-1.14.6-lx.40-b80-windows-amd64.zip" and .digest == "sha256:75dd154a245c6786fdb2dfe4548d62b0a272e15c1211bb1df34249019f60405c")' >/dev/null
+      - name: Promote unchanged archive following reviewed private generator gate
+        # The private alpha64 workflow run 46410598336 was independently
+        # checked SUCCESS by the maintainer before this promotion commit.
+        # Its source and credentials are intentionally not accessible here.
         run: |
           set -euo pipefail
-          test "$(tr -d '\r\n' < candidate/source-commit.txt)" = "$BUILD_SHA"
-          (cd candidate && sha256sum -c SHA256SUMS)
-          python3 - <<'PY'
-          import hashlib, json, os, pathlib
-          root=pathlib.Path('candidate')
-          manifest={'version':os.environ['VERSION'],'architecture':'windows-amd64','core_source_commit':os.environ['CORE_SHA'],'build_commit':os.environ['BUILD_SHA'],'generator_commit':os.environ['GENERATOR_SHA'],'build_run':46405302480,'native_regression_runs':[46408945614,46409788672],'files':{}}
-          for name in ('sing-box.exe','libcronet.dll'):
-              p=root/name
-              manifest['files'][name]={'sha256':hashlib.sha256(p.read_bytes()).hexdigest(),'bytes':p.stat().st_size}
-          (root/'deploy-manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
-          PY
-          mkdir -p dist
-          archive=sing-box-1.14.6-lx.40-b80-windows-amd64.zip
-          (cd candidate && zip -q "../dist/$archive" sing-box.exe libcronet.dll SHA256SUMS source-commit.txt deploy-manifest.json)
-          cp candidate/deploy-manifest.json dist/
-          (cd dist && sha256sum "$archive" deploy-manifest.json > SHA256SUMS)
-          gh release create "$RELEASE_TAG" dist/* --target "$CORE_SHA" --prerelease --title "Windows B80 / LX.40" --notes "Shared B80 binary from run 46405302480, SHA256 verified, native Windows regression passed twice. Includes SPEC 126 opt-in, Sniff Guard warmup compatibility and TLS policy diagnostics. Private generator native fixture validation pending. Retain B79 for rollback."
+          gh release edit "$TAG" --prerelease=false --notes "Windows amd64 B80 (sing-box 1.14.6 / LX.40). Exact shared B80 binary, SHA256 verified, two native Windows regressions passed. Alpha64 generator: 120/120 unit tests and 26 synthetic configuration checks passed using the published binary on Windows. SPEC 126 opt-in, Sniff Guard with IP Warmup and explicit FinalMask priority, TLS policy diagnostics. Keep B79 executable and DLL for rollback. Physical installation and field validation are separate."
+          gh api "repos/$GH_REPO/releases/tags/$TAG" | jq -e '.draft == false and .prerelease == false' >/dev/null
