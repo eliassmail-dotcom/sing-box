@@ -1,0 +1,103 @@
+name: B79 SPEC167 LX39 integration checkpoint
+on:
+  push:
+    branches: [integration/yc-lx40-b79]
+    paths: ['.github/workflows/b79-lx39-checkpoint.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: b79-lx39-checkpoint
+  cancel-in-progress: true
+env:
+  YC_BASE: 4dea079f1275d6a31f314ac22ba3416c94458314
+  LX38: 5b1399539f9fa5d3e085d02f00911c43381ff09f
+  LX39: 409b4b0c591cc8f4e7366f6607f127f91a5d65c7
+jobs:
+  checkpoint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Apply reviewed SPEC167 and HTTP diagnostics integration
+        shell: bash
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$YC_BASE" HEAD
+          git fetch --no-tags https://github.com/Leadaxe/sing-box-lx.git refs/tags/v1.14.4-lx.38 refs/tags/v1.14.4-lx.39
+          git merge-base --is-ancestor "$LX38" "$LX39"
+          mkdir -p "$RUNNER_TEMP/b79-evidence"
+          evidence="$RUNNER_TEMP/b79-evidence"
+          # The locally backported SPEC 167 files are superseded by the complete
+          # official SPEC 167 implementation. All other code uses three-way apply.
+          canonical=(
+            daemon/started_service.proto daemon/started_service.pb.go
+            daemon/started_service_command_lx.go daemon/started_service_rule_hits_lx_test.go
+            experimental/libbox/command_client_command_lx.go
+            dns/rule_hits_lx.go dns/rule_hits_lx_test.go dns/rule_hits_stub_lx.go
+            route/route.go route/rule_hits_lx.go route/rule_hits_lx_test.go
+            route/rule_hits_stub_lx.go route/rule_hits_stub_lx_test.go
+          )
+          exclusions=(':(exclude).github/workflows/**' ':(exclude)docs-lx/lx-changelog.md' ':(exclude)docs-lx/lx-config.md' ':(exclude)docs-lx/lx-config.ru.md')
+          for path in "${canonical[@]}"; do
+            exclusions+=(":(exclude)$path")
+            git diff "$LX38" "$YC_BASE" -- "$path" >> "$evidence/yc-spec167-original.diff"
+          done
+          git diff --binary --full-index "$LX38" "$LX39" -- . "${exclusions[@]}" > "$evidence/lx39-nonconflicting.patch"
+          git apply --3way --index "$evidence/lx39-nonconflicting.patch"
+          git checkout "$LX39" -- "${canonical[@]}"
+          # Preserve the B73 fixture collision fix: upstream's stubOutbound
+          # conflicts with the existing YC reachability fixture.
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("route/rule_hits_lx_test.go")
+          s=p.read_text()
+          assert s.count("stubOutbound")==2
+          p.write_text(s.replace("stubOutbound","ruleHitsStubOutbound"))
+          PY
+          git add route/rule_hits_lx_test.go
+          test -z "$(git ls-files -u)"
+          git diff --cached --check
+          # URLTest/Smart, FinalMask, and F1-F3 must remain byte-identical.
+          git diff --cached --exit-code -- protocol/group/ option/group.go common/finalmask/ common/dialer/ common/tls/ common/urltest/ common/lxnet/ box.go cmd/internal/build_boxdd/
+          git write-tree | tee "$evidence/candidate-tree.txt"
+          git diff --cached --binary --full-index > "$evidence/lx39-resolved.patch"
+          git diff --cached --stat | tee "$evidence/stat.txt"
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Initialize pinned dependencies
+        run: git submodule update --init --recursive submodules/utls submodules/wireguard-go submodules/sing-tun submodules/gvisor
+      - name: Compile and test SPEC167 plus shared reliability
+        shell: bash
+        env:
+          GOTOOLCHAIN: local
+          GOFLAGS: -mod=readonly
+        run: |
+          set -euo pipefail
+          tags="$(make -f Makefile.lx -s lx-print-tags)"
+          go build -ldflags '-checklinkname=0' -tags "$tags" ./...
+          go test -race -count=1 -timeout=15m -ldflags '-checklinkname=0' -tags "$tags" ./route/... ./dns/... ./daemon/ ./common/trafficcontrol/ ./experimental/libbox/... ./protocol/tun/ ./protocol/group/... ./common/lxtrace/... ./common/finalmask/... ./common/dialer/ ./common/tls/... ./common/urltest/ ./transport/v2rayxhttp/ ./protocol/vless/
+          go test -count=1 -timeout=8m -ldflags '-checklinkname=0' -tags "$tags" ./protocol/vless/encryption/
+          go test -count=1 -timeout=10m -ldflags '-checklinkname=0' ./route/ ./dns/ ./common/trafficcontrol/ ./protocol/tun/
+          git diff --exit-code
+      - name: Publish verified intermediate source on separate checkpoint branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/b79-evidence"
+          test "$(git write-tree)" = "$(cat "$evidence/candidate-tree.txt")"
+          git -c user.name='xv CI' -c user.email='ci@localhost' commit -m 'Integrate complete LX39 SPEC167 and HTTP diagnostics (B79 intermediate)'
+          git rev-parse HEAD | tee "$evidence/source-commit.txt"
+          git push origin HEAD:refs/heads/integration/yc-b79-lx39-checkpoint-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}
+      - name: Upload checkpoint evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: b79-lx39-checkpoint-evidence
+          path: ${{ runner.temp }}/b79-evidence/
+          if-no-files-found: warn
+          retention-days: 7
