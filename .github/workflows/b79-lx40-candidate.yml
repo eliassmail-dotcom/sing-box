@@ -1,0 +1,91 @@
+name: B79 LX40 SPEC168 candidate
+on:
+  push:
+    branches: [integration/yc-lx40-b79]
+    paths: ['.github/workflows/b79-lx40-candidate.yml','.github/b79-lx40-integrate.py']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: b79-lx40-candidate
+  cancel-in-progress: true
+env:
+  YC_BASE: fe53c24d5cfadb1441912a2ad7188656f9ce1506
+  LX39: 409b4b0c591cc8f4e7366f6607f127f91a5d65c7
+  LX40: c42925fe59dcbbe275433e9173962fce5f48cc6a
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Integrate pinned LX40 policy delta and preserve YC adaptations
+        shell: bash
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$YC_BASE" HEAD
+          git fetch --no-tags https://github.com/Leadaxe/sing-box-lx.git refs/tags/v1.14.4-lx.39 refs/tags/v1.14.4-lx.40
+          git merge-base --is-ancestor "$LX39" "$LX40"
+          mkdir -p "$RUNNER_TEMP/b79-evidence"
+          evidence="$RUNNER_TEMP/b79-evidence"
+          git diff --no-renames --binary --full-index "$LX39" "$LX40" -- . \
+            ':(exclude)protocol/group/urltest_hooks_lx.go' \
+            ':(exclude)protocol/group/urltest_failover_lx.go' \
+            ':(exclude)protocol/group/urltest_failover_lx_test.go' \
+            ':(exclude)protocol/group/urltest_hold_lx_test.go' \
+            ':(exclude)protocol/group/urltest_penalty_lx_test.go' \
+            ':(exclude)docs-lx/lx-changelog.md' ':(exclude)docs-lx/lx-config.md' ':(exclude)docs-lx/lx-config.ru.md' \
+            > "$evidence/lx40.patch"
+          git apply --3way --index "$evidence/lx40.patch" 2>&1 | tee "$evidence/apply.log"
+          python3 .github/b79-lx40-integrate.py
+          git add -A
+          test -z "$(git ls-files -u)"
+          git diff --cached --exit-code -- common/finalmask/ common/dialer/ common/tls/ common/urltest/ common/lxnet/ box.go cmd/internal/build_boxdd/
+          git diff --cached --stat
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Format and initialize dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --cached --name-only --diff-filter=AM -z -- '*.go' | xargs -0 -r gofmt -w
+          git add -A
+          git diff --cached --check
+          git submodule update --init --recursive submodules/utls submodules/wireguard-go submodules/sing-tun submodules/gvisor
+          evidence="$RUNNER_TEMP/b79-evidence"
+          git write-tree | tee "$evidence/tree.txt"
+          git diff --cached --binary --full-index > "$evidence/resolved.patch"
+          git diff --cached --stat > "$evidence/stat.txt"
+      - name: Compile complete core and run SPEC168 plus YC gates
+        shell: bash
+        env:
+          GOTOOLCHAIN: local
+          GOFLAGS: -mod=readonly
+        run: |
+          set -euo pipefail
+          tags="$(make -f Makefile.lx -s lx-print-tags)"
+          go build -ldflags '-checklinkname=0' -tags "$tags" ./...
+          go test -race -count=1 -timeout=15m -ldflags '-checklinkname=0' -tags "$tags" ./protocol/group/... ./option/ ./route/... ./dns/... ./daemon/ ./common/trafficcontrol/ ./experimental/libbox/... ./protocol/tun/ ./common/lxtrace/... ./common/finalmask/... ./common/dialer/ ./common/tls/... ./common/urltest/ ./transport/v2rayxhttp/ ./protocol/vless/
+          go test -count=1 -timeout=8m -ldflags '-checklinkname=0' -tags "$tags" ./protocol/vless/encryption/
+          go test -race -count=20 -timeout=15m -ldflags '-checklinkname=0' -tags "$tags" -run 'Test(RRAlgo_10_secondSoftSignShifts|RRStand9_searchPickGivesNoExtraRound)' ./protocol/group/
+          git diff --exit-code
+      - name: Publish verified core candidate (not a release)
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/b79-evidence"
+          test "$(git write-tree)" = "$(cat "$evidence/tree.txt")"
+          git -c user.name='xv CI' -c user.email='ci@localhost' commit -m 'Integrate pinned LX40 SPEC168 with YC Smart and reliability'
+          git rev-parse HEAD | tee "$evidence/source-commit.txt"
+          git push origin HEAD:refs/heads/integration/yc-b79-lx40-candidate-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}
+      - name: Upload integration evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: b79-lx40-candidate-evidence
+          path: ${{ runner.temp }}/b79-evidence/
+          if-no-files-found: warn
