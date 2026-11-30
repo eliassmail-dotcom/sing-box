@@ -121,7 +121,9 @@ func TestDegrade_disabledHoldsSlowNode(t *testing.T) {
 	a := newFailoverNode("a", 10*time.Millisecond)
 	b := newFailoverNode("b", 100*time.Millisecond)
 	g := newFailoverTestGroup(t,a,b)
-	runTick(t,g)
+	if _, err := g.urlTest(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
 	assertSelected(t,g,N.NetworkTCP,a)
 	a.latency = 800*time.Millisecond
 	resetDials(a,b)
