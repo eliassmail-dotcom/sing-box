@@ -67,6 +67,13 @@ for p in GROUP.glob("*.go"):
     s=re.sub(r"\.failover\b", ".hold", s)
     s=re.sub(r"\bfailover:\s*(true|false)\b", r"hold: \1", s)
     if s!=p.read_text(): p.write_text(s)
+# Upstream SPEC125 tests reset policy to nil to obtain fastest mode.
+# YC test fixtures also carry a hold flag for dynamic policy selection.
+# Clear both fields so these tests exercise fastest, not held-node mode.
+def tick_fixture(s):
+    assert s.count("g.policy = nil") == 5
+    return s.replace("g.policy = nil", "g.policy = nil\n\tg.hold = false\n\tif _, ok := g.pol().(*fastestPolicy); !ok { t.Fatal(\"fixture must exercise fastest policy\") }")
+edit(GROUP/"urltest_tick_lx_test.go", tick_fixture)
 # Upstream policy fallback for zero-value test groups must honor test fixtures
 # that intentionally toggle hold when exercising Smart.
 def policy(s):

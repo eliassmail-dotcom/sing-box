@@ -72,6 +72,7 @@ jobs:
           go test -race -count=1 -timeout=15m -ldflags '-checklinkname=0' -tags "$tags" ./protocol/group/... ./option/ ./route/... ./dns/... ./daemon/ ./common/trafficcontrol/ ./experimental/libbox/... ./protocol/tun/ ./common/lxtrace/... ./common/finalmask/... ./common/dialer/ ./common/tls/... ./common/urltest/ ./transport/v2rayxhttp/ ./protocol/vless/
           go test -count=1 -timeout=8m -ldflags '-checklinkname=0' -tags "$tags" ./protocol/vless/encryption/
           go test -race -count=20 -timeout=15m -ldflags '-checklinkname=0' -tags "$tags" -run 'Test(RRAlgo_10_secondSoftSignShifts|RRStand9_searchPickGivesNoExtraRound)' ./protocol/group/
+          go test -race -count=20 -timeout=15m -ldflags '-checklinkname=0' -tags "$tags" -run '^TestTick_' ./protocol/group/
           git diff --exit-code
       - name: Publish verified core candidate (not a release)
         shell: bash
