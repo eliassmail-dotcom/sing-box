@@ -1,0 +1,137 @@
+name: Windows B80 native verification and delivery
+on:
+  push:
+    branches: [integration/windows-b80-lx40]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: windows-b80-native-delivery
+  cancel-in-progress: false
+env:
+  CORE_SHA: 132a742bcb1c6f7e489ced94d97e7a31433346d3
+  BUILD_SHA: df624c5f6a1940cde094bde1c0e518aba9cbb749
+  GENERATOR_SHA: ed5ebf15520707a1b0996aced6aec7b86dc24631
+  VERSION: 1.14.6-lx.40-yc-b80
+  RELEASE_TAG: v1.14.6-lx.40-b80-windows
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.CORE_SHA }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.version
+          cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: lx40-b80-windows-core
+          path: candidate
+          run-id: 46405302480
+          github-token: ${{ github.token }}
+      - name: Verify exact shared binary and dependencies
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CORE_SHA"
+          test "$(tr -d '\r\n' < candidate/source-commit.txt)" = "$BUILD_SHA"
+          (cd candidate && sha256sum -c SHA256SUMS)
+          ./candidate/sing-box.exe version | tee candidate/version.txt
+          grep -F "$VERSION" candidate/version.txt
+      - name: Native Windows regression using production tags
+        env:
+          GOTOOLCHAIN: local
+          GOFLAGS: -mod=readonly
+          CGO_ENABLED: "1"
+        run: |
+          set -euo pipefail
+          tags="$(sed -n 's/^LX_TAGS ?= //p' Makefile.lx | tr -d '\r')"
+          test -n "$tags"
+          gcc --version
+          go test -race -count=1 -timeout=15m -ldflags '-checklinkname=0' -tags "$tags" ./adapter/outbound/ ./common/lxsniffguard/ ./common/tls/ ./common/dialer/ ./common/urltest/ ./protocol/vless/ ./protocol/group/ ./option/
+          go test -race -count=5 -timeout=10m -ldflags '-checklinkname=0' -tags "$tags" -run '^Test(Degrade_|Tick_|VLESSSniffGuardPreservesActualWarmup)' ./protocol/group/ ./protocol/vless/
+      - uses: actions/checkout@v5
+        with:
+          repository: eliassmail-dotcom/yfvlconf
+          ref: ${{ env.GENERATOR_SHA }}
+          path: generator
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Native validation of alpha64 configuration variants
+        env:
+          LX40_FIXTURE: 'true'
+        run: |
+          set -euo pipefail
+          cd generator
+          test "$(git rev-parse HEAD)" = "$GENERATOR_SHA"
+          mkdir -p fixtures
+          for mode in default corp_windows corp_demo_windows tail_all_windows tail_vpn ruchain gmode_ruchain ip_race hybrid_check direct_frag sniff_guard finalmask; do
+            node test/write-fixture.mjs "$mode" > "fixtures/$mode.json"
+            ../candidate/sing-box.exe check -c "fixtures/$mode.json"
+          done
+          node --input-type=module - <<'JS' > fixtures/sniff-finalmask.json
+          import {createRequire} from 'node:module';
+          import {source,env} from './test/finalmask-extended-fixture.mjs';
+          const {buildProfile}=createRequire(import.meta.url)('./app/index.js');
+          const docs=JSON.parse(source);
+          docs[0].outbounds[0].streamSettings.tlsSettings.serverName='cover.example.net';
+          const p=buildProfile(JSON.stringify(docs),env,{platform:'windows',lx40:true,sniffGuard:true,ipRace:true,finalMaskExtended:true});
+          if (p.lx.sniff_guard.override!==false || !p.outbounds.some(n=>n.tls?.finalmask_fragment)) throw Error('Sniff Guard/FinalMask policy mismatch');
+          console.log(JSON.stringify(p,null,2));
+          JS
+          ../candidate/sing-box.exe check -c fixtures/sniff-finalmask.json
+          node --input-type=module - <<'JS' > fixtures/combined.json
+          import {createRequire} from 'node:module';
+          import {fixture,env} from './test/provider-fallback-fixture.mjs';
+          const {buildProfile}=createRequire(import.meta.url)('./app/index.js');
+          const p=buildProfile(fixture(),env,{platform:'windows',lx40:true,dedup:true,fallback:true,ruchain:true,gmode:true,ipRace:true,sniffGuard:true,finalMaskExtended:true,interrupt:true,tolerance:200});
+          console.log(JSON.stringify(p,null,2));
+          JS
+          ../candidate/sing-box.exe check -c fixtures/combined.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-b80-native-verified
+          path: candidate/
+          if-no-files-found: error
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-b80-native-verified
+          path: candidate
+      - name: Package and publish verified Windows release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          (cd candidate && sha256sum -c SHA256SUMS)
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib
+          root=pathlib.Path('candidate')
+          manifest={'version':os.environ['VERSION'],'architecture':'windows-amd64','core_source_commit':os.environ['CORE_SHA'],'build_commit':os.environ['BUILD_SHA'],'generator_commit':os.environ['GENERATOR_SHA'],'build_run':46405302480,'native_verification_run':os.environ['GITHUB_RUN_ID'],'files':{}}
+          for name in ('sing-box.exe','libcronet.dll'):
+              p=root/name
+              manifest['files'][name]={'sha256':hashlib.sha256(p.read_bytes()).hexdigest(),'bytes':p.stat().st_size}
+          (root/'deploy-manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
+          PY
+          mkdir -p dist
+          archive=sing-box-1.14.6-lx.40-b80-windows-amd64.zip
+          (cd candidate && zip -q "../dist/$archive" sing-box.exe libcronet.dll SHA256SUMS source-commit.txt version.txt deploy-manifest.json)
+          cp candidate/deploy-manifest.json dist/
+          (cd dist && sha256sum "$archive" deploy-manifest.json > SHA256SUMS)
+          gh release create "$RELEASE_TAG" dist/* --target "$CORE_SHA" --title "Windows B80 / LX.40" --notes "Shared B80 binary from run 46405302480; native Windows regression and alpha.64 checks passed. Includes SPEC 126 opt-in, Sniff Guard warmup compatibility and TLS policy diagnostics. Keep previous executable and DLL for rollback."
