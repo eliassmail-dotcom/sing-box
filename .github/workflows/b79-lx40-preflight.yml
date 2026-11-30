@@ -1,0 +1,77 @@
+name: B79 LX40 integration preflight
+on:
+  push:
+    branches: [integration/yc-lx40-b79]
+    paths: ['.github/workflows/b79-lx40-preflight.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: b79-lx40-preflight
+  cancel-in-progress: true
+env:
+  YC_BASE: 4dea079f1275d6a31f314ac22ba3416c94458314
+  LX38: 5b1399539f9fa5d3e085d02f00911c43381ff09f
+  LX40: c42925fe59dcbbe275433e9173962fce5f48cc6a
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch exact upstream release delta and attempt three-way merge
+        shell: bash
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$YC_BASE" HEAD
+          git fetch --no-tags https://github.com/Leadaxe/sing-box-lx.git refs/tags/v1.14.4-lx.38 refs/tags/v1.14.4-lx.40
+          git cat-file -e "$LX38^{commit}"
+          git cat-file -e "$LX40^{commit}"
+          git merge-base --is-ancestor "$LX38" "$LX40"
+          mkdir -p "$RUNNER_TEMP/b79-evidence"
+          evidence="$RUNNER_TEMP/b79-evidence"
+          git diff --binary --full-index "$LX38" "$LX40" -- . ':(exclude).github/workflows/**' > "$evidence/lx38-lx40.patch"
+          git diff --name-status "$LX38" "$LX40" > "$evidence/upstream-files.txt"
+          git diff --name-status "$LX38" "$YC_BASE" > "$evidence/downstream-files.txt"
+          test -s "$evidence/lx38-lx40.patch"
+          if ! git apply --3way --index "$evidence/lx38-lx40.patch" 2>&1 | tee "$evidence/apply.log"; then
+            git status --short | tee "$evidence/status.txt"
+            git ls-files -u | tee "$evidence/conflict-index.txt"
+            git diff --cc > "$evidence/conflict-diff.txt"
+            echo "::error::LX40 delta requires semantic conflict resolution. No candidate is published."
+            exit 1
+          fi
+          test -z "$(git ls-files -u)"
+          git diff --cached --check
+          git write-tree | tee "$evidence/candidate-tree.txt"
+          git diff --cached --binary --full-index > "$evidence/candidate.patch"
+          git diff --cached --stat | tee "$evidence/candidate-stat.txt"
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Initialize pinned dependencies and run common regression gate
+        shell: bash
+        env:
+          GOTOOLCHAIN: local
+          GOFLAGS: -mod=readonly
+        run: |
+          set -euo pipefail
+          git submodule update --init --recursive submodules/utls submodules/wireguard-go submodules/sing-tun submodules/gvisor
+          tags="$(make -f Makefile.lx -s lx-print-tags)"
+          go build -ldflags '-checklinkname=0' -tags "$tags" ./...
+          go test -race -count=1 -timeout=15m -ldflags '-checklinkname=0' -tags "$tags" ./common/dialer/ ./common/urltest/ ./common/tls/... ./common/badtls/... ./common/ktls/... ./option/ ./route/... ./protocol/group/... ./protocol/vless/ ./protocol/chain/... ./transport/v2rayxhttp/... ./common/finalmask/... ./experimental/libbox/... ./service/oomkiller/... ./common/lxtrace/... ./common/srs/... ./dns/... ./daemon/ ./protocol/http/... ./protocol/mixed/... ./common/trafficcontrol/ ./protocol/tun/
+          go test -count=1 -timeout=8m -ldflags '-checklinkname=0' -tags "$tags" ./protocol/vless/encryption/
+          go test -race -count=20 -timeout=15m -ldflags '-checklinkname=0' -tags "$tags" -run 'Test(RRAlgo_10_secondSoftSignShifts|RRStand9_searchPickGivesNoExtraRound)' ./protocol/group/
+          git diff --exit-code
+      - name: Upload preflight evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: b79-lx40-preflight-evidence
+          path: ${{ runner.temp }}/b79-evidence/
+          if-no-files-found: warn
+          retention-days: 7
