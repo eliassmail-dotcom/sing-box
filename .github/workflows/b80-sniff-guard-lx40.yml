@@ -143,9 +143,20 @@ jobs:
           test -z "$(git ls-files -u)"
           git diff --cached --check
           git -c user.name=ci -c user.email=ci@localhost commit -qm 'Apply reviewed LX38 and SPEC167 delta'
-          git diff --binary --full-index 4dea079f1275d6a31f314ac22ba3416c94458314 132a742bcb1c6f7e489ced94d97e7a31433346d3 -- . ':(exclude).github/**' > "$RUNNER_TEMP/lx40.patch"
+          # The Apple B50 reconstruction formatted the hook; verify semantic
+          # identity with the Windows baseline before taking the pinned LX40 hook.
+          hooks=protocol/group/urltest_hooks_lx.go
+          warmup=protocol/vless/outbound_warmup_activation_lx_test.go
+          git show 4dea079f1275d6a31f314ac22ba3416c94458314:$hooks | gofmt > "$RUNNER_TEMP/hooks-base.go"
+          gofmt "$hooks" > "$RUNNER_TEMP/hooks-apple.go"
+          diff -u "$RUNNER_TEMP/hooks-base.go" "$RUNNER_TEMP/hooks-apple.go"
+          test ! -e "$warmup"
+          git diff --binary --full-index 4dea079f1275d6a31f314ac22ba3416c94458314 132a742bcb1c6f7e489ced94d97e7a31433346d3 -- . ':(exclude).github/**' ":(exclude)$hooks" ":(exclude)$warmup" > "$RUNNER_TEMP/lx40.patch"
           test -s "$RUNNER_TEMP/lx40.patch"
           git apply --3way --index "$RUNNER_TEMP/lx40.patch" || { git status --short; git diff --cc; exit 1; }
+          git show 132a742bcb1c6f7e489ced94d97e7a31433346d3:$hooks > "$hooks"
+          git show 132a742bcb1c6f7e489ced94d97e7a31433346d3:$warmup > "$warmup"
+          git add -- "$hooks" "$warmup"
           test -z "$(git ls-files -u)"
           git diff --cached --check
           git -c user.name=ci -c user.email=ci@localhost commit -qm 'Apply pinned LX40 SPEC126 Sniff Guard delta'
