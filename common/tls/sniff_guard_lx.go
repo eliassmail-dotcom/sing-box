@@ -129,7 +129,20 @@ func sniffGuardShapeLx(ctx context.Context, conn net.Conn, node sniffGuardNode, 
 		return conn
 	}
 	applicable := shapeable && (!node.chosen || attempt.Override())
-	decision := attempt.Decide(lxsniffguard.ProtoTLS, sniffGuardPath(ctx, conn), applicable)
+	path := sniffGuardPath(ctx, conn)
+	decision := attempt.Decide(lxsniffguard.ProtoTLS, path, applicable)
+	reason := "not_selected"
+	switch {
+	case !shapeable:
+		reason = "engine_unsupported"
+	case !applicable:
+		reason = "explicit_node_choice"
+	case decision.Protect:
+		reason = "selected"
+	case !path.Direct && path.CarrierTag == "":
+		reason = "unknown_path"
+	}
+	attempt.TraceTLSDecision(path, decision, reason)
 	if !decision.Protect {
 		if decision.Override && (node.fragment || node.recordFragment) {
 			// The path is clean and the block overrides the node: no split,

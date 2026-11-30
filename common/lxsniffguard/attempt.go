@@ -136,6 +136,22 @@ func (a *Attempt) Decide(proto Proto, path Path, applicable bool) Decision {
 	return m.decision
 }
 
+// TraceTLSDecision records the policy-selected handshake shape, not a claim
+// that the peer accepted it or that bytes have already reached the socket.
+func (a *Attempt) TraceTLSDecision(path Path, decision Decision, reason string) {
+	if a == nil {
+		return
+	}
+	kind := "unknown"
+	if path.Direct {
+		kind = "direct"
+	} else if path.CarrierTag != "" {
+		kind = "detour"
+	}
+	a.node.guard.logger.Debug("sniff guard: node ", a.node.tag, " tls path=", kind,
+		" protect=", decision.Protect, " method=", decision.Method, " reason=", reason)
+}
+
 // Report counts the outcome of an attempt from Node.Begin, learnt after the
 // dial returned (hysteria2, tuic: a connection closed within 30 seconds of
 // the dial is a failure), against the mark Decide set: its path, start
