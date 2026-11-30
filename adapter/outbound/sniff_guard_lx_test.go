@@ -199,3 +199,40 @@ func TestSniffGuardWrapperPreservesInterfaces(t *testing.T) {
 		require.Same(t, inner, wrapForTest(t, ctx, inner), "%T", inner)
 	}
 }
+
+
+type fakeWarmupNode struct {
+	fakeFullNode
+	eligible bool
+	probes int
+}
+
+func (f *fakeWarmupNode) IPWarmupEligible() bool { return f.eligible }
+func (f *fakeWarmupNode) BeginIPWarmupProbe() func() {
+	f.probes++
+	return func() { f.probes-- }
+}
+func (f *fakeWarmupNode) WarmAuthenticatedIP(ctx context.Context) error {
+	return f.handshake(ctx)
+}
+
+func TestSniffGuardWrapperPreservesWarmup(t *testing.T) {
+	ctx := testGuardContext(t, "node")
+	inner := &fakeWarmupNode{fakeFullNode: fakeFullNode{fakeNode{tag: "node", mark: true}}, eligible: true}
+	wrapped := wrapForTest(t, ctx, inner)
+	require.NotSame(t, inner, wrapped)
+	require.True(t, sameMethodSet(reflect.TypeOf(inner), reflect.TypeOf(wrapped)))
+	target, ok := wrapped.(sniffGuardIPWarmupTarget)
+	require.True(t, ok)
+	require.True(t, target.IPWarmupEligible())
+	finish := target.BeginIPWarmupProbe()
+	require.Equal(t, 1, inner.probes)
+	finish()
+	require.Zero(t, inner.probes)
+	require.NoError(t, target.WarmAuthenticatedIP(context.Background()))
+	require.Equal(t, []bool{false, true}, inner.calls)
+	require.Len(t, inner.records, 2)
+	require.NotSame(t, inner.records[0], inner.records[1])
+	inner.eligible = false
+	require.False(t, target.IPWarmupEligible())
+}

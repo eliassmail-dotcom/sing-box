@@ -1,7 +1,7 @@
 name: xv SPEC126 opt-in core candidate
 on:
   push:
-    branches: [feature/spec126-opt-in-lx40]
+    branches: [feature/spec126-opt-in-lx40, fix/sniff-guard-lx40]
   workflow_dispatch:
 permissions:
   contents: read
@@ -27,4 +27,4 @@ jobs:
           tags="$(make -f Makefile.lx -s lx-print-tags)"
           go build -ldflags '-checklinkname=0' -tags "$tags" ./...
           go test -race -count=20 -timeout=20m -ldflags '-checklinkname=0' -tags "$tags" -run '^Test(Degrade_|Tick_)' ./protocol/group/
-          go test -race -count=1 -timeout=15m -ldflags '-checklinkname=0' -tags "$tags" ./protocol/group/... ./option/ ./daemon/ ./experimental/libbox/... ./route/... ./dns/...
+          go test -race -count=1 -timeout=15m -ldflags '-checklinkname=0' -tags "$tags" ./adapter/outbound/ ./common/lxsniffguard/ ./common/tls/ ./common/dialer/ ./common/urltest/ ./protocol/vless/ ./protocol/group/... ./option/ ./daemon/ ./experimental/libbox/... ./route/... ./dns/...

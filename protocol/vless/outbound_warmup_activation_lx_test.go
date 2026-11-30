@@ -7,10 +7,13 @@ import (
 	"context"
 	"crypto/ecdh"
 	"crypto/rand"
+	"reflect"
 	"encoding/base64"
 	"testing"
 
 	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/adapter/outbound"
+	"github.com/sagernet/sing-box/common/lxsniffguard"
 	"github.com/sagernet/sing-box/common/urltest"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
@@ -114,6 +117,61 @@ func TestVLESSAdaptiveWarmupInactiveWithoutCoordinator(t *testing.T) {
 	v := outbound.(*Outbound)
 	require.Nil(t, v.ipWarmup)
 	require.False(t, v.IPWarmupEligible())
+}
+
+// Verify the actual VLESS constructor and registry seam: a mock can miss
+// an extra exported method added to VLESS by a later integration.
+func TestVLESSSniffGuardPreservesActualWarmup(t *testing.T) {
+	for _, eligible := range []bool{false, true} {
+		ctx := newWarmupTestContext()
+		if eligible {
+			coordinator := urltest.NewIPWarmupCoordinator(context.Background())
+			defer coordinator.Stop()
+			ctx = service.ContextWithPtr(ctx, coordinator)
+		}
+		guard := lxsniffguard.New(lxsniffguard.Config{
+			Policy: option.LXSniffGuardResolved{TLS: option.LXSniffGuardSectionResolved{
+				Method: option.LXSniffGuardTLSRecordFragment,
+				DetourTypes: map[string]string{option.LXSniffGuardDirect: option.LXSniffGuardClean},
+			}},
+			Nodes: map[string]lxsniffguard.NodeInfo{"warm": {Type: "vless", SNIMismatch: true}},
+		})
+		ctx = lxsniffguard.ContextWith(ctx, guard)
+		opts := newAdaptiveWarmupOptions(t)
+		plain, err := NewOutbound(ctx, nil, log.NewNOPFactory().Logger(), "warm", opts)
+		require.NoError(t, err)
+		registry := outbound.NewRegistry()
+		RegisterOutbound(registry)
+		wrapped, err := registry.CreateOutbound(ctx, nil, log.NewNOPFactory().Logger(), "warm", "vless", &opts)
+		require.NoError(t, err)
+		require.NotEqual(t, reflect.TypeOf(plain), reflect.TypeOf(wrapped))
+		methods := func(x adapter.Outbound) map[string]reflect.Type {
+			typ := reflect.TypeOf(x)
+			out := make(map[string]reflect.Type)
+			for i := 0; i < typ.NumMethod(); i++ {
+				m := typ.Method(i)
+				out[m.Name] = reflect.FuncOf(func() []reflect.Type {
+					args := make([]reflect.Type, m.Type.NumIn()-1)
+					for j := range args { args[j] = m.Type.In(j+1) }
+					return args
+				}(), func() []reflect.Type {
+					results := make([]reflect.Type, m.Type.NumOut())
+					for j := range results { results[j] = m.Type.Out(j) }
+					return results
+				}(), m.Type.IsVariadic())
+			}
+			return out
+		}
+		require.Equal(t, methods(plain), methods(wrapped))
+		target, ok := wrapped.(interface {
+			IPWarmupEligible() bool
+			WarmAuthenticatedIP(context.Context) error
+			BeginIPWarmupProbe() func()
+		})
+		require.True(t, ok)
+		require.Equal(t, eligible, target.IPWarmupEligible())
+		target.BeginIPWarmupProbe()()
+	}
 }
 
 // lx:end adaptive-warmup

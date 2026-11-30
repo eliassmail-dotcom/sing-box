@@ -45,6 +45,7 @@ func wrapSniffGuardLx(ctx context.Context, logger log.ContextLogger, tag string)
 			logger.Warn("sniff guard: outbound/", outbound.Type(), "[", tag, "] is left unguarded: the wrapper cannot preserve its interfaces")
 			return outbound, nil
 		}
+		logger.Debug("sniff guard: outbound/", outbound.Type(), "[", tag, "] wrapper installed; handshake policy decides protection")
 		return wrapped, nil
 	}
 }
@@ -129,6 +130,32 @@ type sniffGuardDestinationDialer struct{ inner adapter.DestinationDialerLx }
 
 func (s sniffGuardDestinationDialer) DialsDestinationLx() bool { return s.inner.DialsDestinationLx() }
 
+// sniffGuardIPWarmupTarget is the optional F1 contract used by URLTest.
+// Keep this structural to avoid depending on protocol/vless or URLTest.
+type sniffGuardIPWarmupTarget interface {
+	IPWarmupEligible() bool
+	WarmAuthenticatedIP(context.Context) error
+	BeginIPWarmupProbe() func()
+}
+
+type sniffGuardIPWarmup struct {
+	inner sniffGuardIPWarmupTarget
+	node  *lxsniffguard.Node
+}
+
+func (s sniffGuardIPWarmup) IPWarmupEligible() bool { return s.inner.IPWarmupEligible() }
+func (s sniffGuardIPWarmup) BeginIPWarmupProbe() func() { return s.inner.BeginIPWarmupProbe() }
+
+// Warmup opens its own authenticated TLS connection rather than calling
+// DialContext. Give it the same guard policy and fresh carrier record as
+// ordinary traffic; the existing TLS gate keeps adaptive F3 out of the race.
+func (s sniffGuardIPWarmup) WarmAuthenticatedIP(ctx context.Context) error {
+	return s.node.Dial(ctx, func(ctx context.Context) error {
+		ctx, _ = adapter.ContextWithCarrierRecord(ctx)
+		return s.inner.WarmAuthenticatedIP(ctx)
+	})
+}
+
 // The variants: one per combination of optional interfaces that a covered
 // node type has. A combination not listed here leaves the outbound unwrapped.
 
@@ -171,6 +198,15 @@ type sniffGuardOutboundStartListenerKeeperMultiplex struct {
 	sniffGuardMultiplex
 }
 
+type sniffGuardOutboundStartListenerKeeperMultiplexWarmup struct {
+	*sniffGuardOutbound
+	sniffGuardStarter
+	sniffGuardInterfaceListener
+	sniffGuardIdleKeeper
+	sniffGuardMultiplex
+	sniffGuardIPWarmup
+}
+
 const (
 	sniffGuardHasStart = 1 << iota
 	sniffGuardHasClose
@@ -178,6 +214,7 @@ const (
 	sniffGuardHasKeeper
 	sniffGuardHasMultiplex
 	sniffGuardHasDestinationDialer
+	sniffGuardHasIPWarmup
 )
 
 // newSniffGuardOutbound returns the wrapper of inner, or nil when inner is a
@@ -193,6 +230,7 @@ func newSniffGuardOutbound(inner adapter.Outbound, node *lxsniffguard.Node) adap
 	keeper, hasKeeper := inner.(adapter.IdleConnectionKeeper)
 	multiplex, hasMultiplex := inner.(adapter.OutboundWithMultiplex)
 	destinationDialer, hasDestinationDialer := inner.(adapter.DestinationDialerLx)
+	warmup, hasWarmup := inner.(sniffGuardIPWarmupTarget)
 	var flags int
 	if hasStart {
 		flags |= sniffGuardHasStart
@@ -212,6 +250,9 @@ func newSniffGuardOutbound(inner adapter.Outbound, node *lxsniffguard.Node) adap
 	if hasDestinationDialer {
 		flags |= sniffGuardHasDestinationDialer
 	}
+	if hasWarmup {
+		flags |= sniffGuardHasIPWarmup
+	}
 	var wrapped adapter.Outbound
 	switch flags {
 	case 0:
@@ -228,6 +269,8 @@ func newSniffGuardOutbound(inner adapter.Outbound, node *lxsniffguard.Node) adap
 		wrapped = &sniffGuardOutboundStartMultiplex{base, sniffGuardStarter{starter}, sniffGuardMultiplex{multiplex}}
 	case sniffGuardHasStart | sniffGuardHasListener | sniffGuardHasKeeper | sniffGuardHasMultiplex:
 		wrapped = &sniffGuardOutboundStartListenerKeeperMultiplex{base, sniffGuardStarter{starter}, sniffGuardInterfaceListener{listener}, sniffGuardIdleKeeper{keeper}, sniffGuardMultiplex{multiplex}}
+	case sniffGuardHasStart | sniffGuardHasListener | sniffGuardHasKeeper | sniffGuardHasMultiplex | sniffGuardHasIPWarmup:
+		wrapped = &sniffGuardOutboundStartListenerKeeperMultiplexWarmup{base, sniffGuardStarter{starter}, sniffGuardInterfaceListener{listener}, sniffGuardIdleKeeper{keeper}, sniffGuardMultiplex{multiplex}, sniffGuardIPWarmup{warmup, node}}
 	default:
 		return nil
 	}
