@@ -1,0 +1,77 @@
+name: YC LX43 migration preflight
+on:
+  pull_request:
+    branches: [build/b87-fallback-catalog]
+    paths: ['.github/workflows/yc-lx43-b88-preflight.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  integrate:
+    if: github.event_name == 'workflow_dispatch' || github.head_ref == 'integration/yc-lx43-b88'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      LX_BASE: c42925fe59dcbbe275433e9173962fce5f48cc6a
+      LX_TARGET: 9d2abcf91f0adf8b45051640e5864bec2cdcc2ba
+      YC_BASE: 6856be874244786b181f01940793d132c08d68ff
+      GOTOOLCHAIN: local
+      GOFLAGS: -mod=readonly
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Fetch and verify exact upstream delta
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$YC_BASE" HEAD
+          git fetch --no-tags https://github.com/Leadaxe/sing-box-lx.git refs/tags/v1.14.6-lx.43
+          test "$(git rev-parse FETCH_HEAD^{commit})" = "$LX_TARGET"
+          git merge-base --is-ancestor "$LX_BASE" "$LX_TARGET"
+          test "$(git rev-list --count "$LX_BASE..$LX_TARGET")" = 41
+          git diff --binary --full-index "$LX_BASE" "$LX_TARGET" -- . ':(exclude).github/workflows/**' ':(exclude)clients/**' > "$RUNNER_TEMP/lx43.patch"
+          test -s "$RUNNER_TEMP/lx43.patch"
+      - name: Three-way integration preserving YC source and CI
+        run: |
+          set -euo pipefail
+          git apply --3way --index "$RUNNER_TEMP/lx43.patch" || { git status --short; git diff --cc; exit 1; }
+          test -z "$(git ls-files -u)"
+          git diff --cached --check
+          git diff --cached --stat
+          git -c user.name=ci -c user.email=ci@localhost commit -m 'Integrate pinned LX43 upstream delta onto YC B87'
+          git submodule update --init --recursive submodules/utls submodules/wireguard-go submodules/sing-tun submodules/gvisor
+          test "$(cat go.version)" = go1.26.11
+          tags="$(make -f Makefile.lx -s lx-print-tags)"
+          echo "LX_TAGS=$tags" >> "$GITHUB_ENV"
+          for tag in with_utls with_lx_chain with_xhttp with_clash_api with_openconnect with_tailscale; do
+            echo "$tags" | tr ',' '\n' | grep -Fx "$tag"
+          done
+      - name: Compile and run regression tests
+        run: |
+          set -euo pipefail
+          go build -ldflags '-checklinkname=0' -tags "$LX_TAGS" ./...
+          go test -race -count=1 -timeout=12m -ldflags '-checklinkname=0' -tags "$LX_TAGS" ./adapter/outbound/ ./common/lxsniffguard/ ./common/dialer/ ./common/urltest/ ./common/tls/... ./common/badtls/... ./common/ktls/... ./option/ ./route/... ./protocol/group/... ./protocol/vless/ ./protocol/chain/... ./transport/v2rayxhttp/... ./common/finalmask/... ./experimental/libbox/... ./service/oomkiller/... ./common/lxtrace/... ./common/srs/... ./common/stun/... ./dns/... ./daemon/ ./protocol/http/... ./protocol/mixed/...
+          go test -count=1 -timeout=8m -ldflags '-checklinkname=0' -tags "$LX_TAGS" ./protocol/vless/encryption/
+          go test -count=1 -timeout=8m -ldflags '-checklinkname=0' -tags "$LX_TAGS,with_lx_impair" ./protocol/impair/...
+          go test -race -count=2 -timeout=10m -ldflags '-checklinkname=0' -tags "$LX_TAGS" -run 'Test(PriorityFallback|Failover|LXAdaptive|LXMinimumHold|LXPriorityRecovery|LXCycle|B54Priority|B50RRMulti|RRHeal)' ./protocol/group/
+          git diff --exit-code
+      - name: Export verified source delta
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          git diff --binary --full-index "$YC_BASE" HEAD -- . ':(exclude).github/workflows/yc-lx43-b88-preflight.yml' > evidence/yc-lx43-verified.patch
+          git rev-parse HEAD^{tree} > evidence/tree.txt
+          git rev-parse HEAD > evidence/commit.txt
+          (cd evidence && sha256sum yc-lx43-verified.patch tree.txt commit.txt > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yc-lx43-verified-source
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 7
