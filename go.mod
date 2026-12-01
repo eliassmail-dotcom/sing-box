@@ -1,9 +1,14 @@
 module github.com/sagernet/sing-box
 
-// lx: retain Go 1.26.0 and newer security dependency pins. x/net v0.62.0, x/crypto v0.58.0 and grpc v1.83.2 are ahead of
-// upstream for security fixes (2026-11-02: HTTP/2 server DoS, html quadratic
-// parse, ssh channel deadlocks). On a sync take upstream's pins once they are
-// not older. All builds use go.version (go1.26.11), Win7 included.
+// lx: x/net v0.62.0, x/crypto v0.58.0 and grpc v1.83.2 (with the x/* modules
+// they pull) are ahead of upstream/stable for security fixes (2026-11-02:
+// HTTP/2 server DoS, html quadratic parse, ssh channel deadlocks). On a sync
+// take upstream's pins once they are not older. All builds use go.version
+// (go1.26.11), Win7 included.
+// lx: pion/dtls/v3 v3.1.13 (with pion/transport/v5 and testify v1.12.1 it
+// pulls) is ahead of upstream/stable for GHSA-7c2r-jhm9-43vf (2026-12-01:
+// signature scheme confusion in the DTLS handshake lets a peer impersonate
+// the OpenConnect server). On a sync take upstream's pin once it is not older.
 go 1.26.0
 
 require (
@@ -59,7 +64,7 @@ require (
 	github.com/sagernet/sing-shadowsocks2 v0.2.2-0.20261110092058-52ade8ab7e95
 	github.com/sagernet/sing-shadowtls v0.2.2-0.20261125124310-5028b2558ebf
 	github.com/sagernet/sing-snell v0.0.0-20261125120456-6dfe590430a8
-	github.com/sagernet/sing-tun v0.9.7-0.20261126024553-adc31e26d330
+	github.com/sagernet/sing-tun v0.9.7-0.20261129041447-7247a83ce02d
 	github.com/sagernet/sing-usbip v0.0.0-20260817040617-28bd42667eca
 	github.com/sagernet/sing-vmess v0.2.9-0.20261124075649-4acc92a6f6c6
 	github.com/sagernet/smux v1.5.50-sing-box-mod.1
@@ -67,7 +72,7 @@ require (
 	github.com/sagernet/wireguard-go v0.0.8-0.20261125120826-afd160a056dc
 	github.com/sagernet/ws v0.0.0-20231204124109-acfe8907c854
 	github.com/spf13/cobra v1.10.2
-	github.com/stretchr/testify v1.12.0
+	github.com/stretchr/testify v1.12.1
 	github.com/tailscale/go-winio v0.0.0-20231025203758-c4f33415bf55
 	github.com/vishvananda/netns v0.0.5
 	go.uber.org/zap v1.27.1
@@ -139,9 +144,9 @@ require (
 	github.com/mitchellh/go-ps v1.0.0 // indirect
 	github.com/philhofer/fwd v1.2.0 // indirect
 	github.com/pierrec/lz4/v4 v4.1.26 // indirect
-	github.com/pion/dtls/v3 v3.1.5 // indirect
+	github.com/pion/dtls/v3 v3.1.13 // indirect
 	github.com/pion/logging v0.2.4 // indirect
-	github.com/pion/transport/v4 v4.0.2 // indirect
+	github.com/pion/transport/v5 v5.0.0 // indirect
 	github.com/pires/go-proxyproto v0.8.1 // indirect
 	github.com/quic-go/qpack v0.6.0 // indirect
 	github.com/safchain/ethtool v0.3.0 // indirect
@@ -192,6 +197,7 @@ require (
 	github.com/zeebo/blake3 v0.2.4 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
 	go.uber.org/zap/exp v0.3.0 // indirect
+	go.yaml.in/yaml/v3 v3.0.5 // indirect
 	go4.org/mem v0.0.0-20240501181205-ae6ca9944745 // indirect
 	golang.org/x/oauth2 v0.36.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
@@ -199,7 +205,6 @@ require (
 	golang.zx2c4.com/wintun v0.0.0-20230126152724-0fa3db229ce2 // indirect
 	golang.zx2c4.com/wireguard/windows v0.5.3 // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260526163538-3dc84a4a5aaa // indirect
-	gopkg.in/yaml.v3 v3.0.1 // indirect
 	zombiezen.com/go/capnproto2 v2.18.2+incompatible // indirect
 )
 
@@ -217,7 +222,7 @@ replace github.com/sagernet/wireguard-go => ./submodules/wireguard-go
 // lx:end awg
 
 // lx:begin singtun-selfheal (SPECS/TASKS/040)
-// Fork of sing-tun merged with upstream adc31e26d330 (the go.mod revision, kept
+// Fork of sing-tun merged with upstream 7247a83ce02d (the go.mod revision, kept
 // current by merging the stable pin) plus the three post-base fixes cherry-picked from sagernet/main (2ce8e08, ac90f98,
 // a95f1ae), with a single-file patch: system-stack acceptLoop self-heal — on an
 // unexpected Accept error the listener is logged (errno names the killer) and
