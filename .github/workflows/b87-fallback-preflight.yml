@@ -1,0 +1,73 @@
+name: B87 Linux preflight (no IPA or OTA)
+on:
+  push:
+    branches: [ci/b87-fallback-preflight]
+    paths: ['.github/workflows/b87-fallback-preflight.yml']
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: eliassmail-dotcom/sing-box-for-apple
+          ref: 9fed59bc92b2b9627d8460da9a7afb1b1710f392
+          fetch-depth: 0
+          path: apple
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Parse changed Swift files with iOS target
+        working-directory: apple
+        run: |
+          set -euo pipefail
+          swiftc --version
+          for f in ApplicationLibrary/LocalGenerator/LocalGeneratorBundle.swift ApplicationLibrary/LocalGenerator/CS01Catalog.swift ApplicationLibrary/Views/Setting/CS01SubscriptionView.swift ApplicationLibrary/Views/Setting/LocalGeneratorView.swift SFUnitTests/CS012FoundationTests.swift SFUnitTests/LocalGeneratorEngineTests.swift; do
+            swiftc -frontend -parse -target arm64-apple-ios26.2 -D DEBUG "$f"
+            echo "Parsed $f"
+          done
+      - name: Generator parity and functional policy checks
+        working-directory: apple
+        run: node scripts/test_local_generator_v2.mjs
+      - name: Verify compact Config Studio preserves existing functions
+        working-directory: apple
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          s = Path('ApplicationLibrary/Views/Setting/CS01SubscriptionView.swift').read_text()
+          workspace = s[s.index('struct CS01WorkspaceView: View'):s.index('private struct CS01SourceEditor: View')]
+          catalog = s[s.index('struct CS01CatalogView: View'):s.index('struct CS01ClassificationView: View')]
+          assert 'Section("Подписки")' in workspace
+          assert 'sourceRow(' in workspace and 'openSource(settings.active)' in workspace and 'openSource(other)' in workspace
+          assert 'NavigationLink(isActive: $showCatalog)' in workspace
+          assert 'CS01Counts(' not in workspace
+          assert 'CS01Counts(summary: summary' in catalog and 'DisclosureGroup(isExpanded: $showSourceDetails)' in catalog
+          for action in ('Обновить подписку','Настройки источника','Фильтрация подписки','Классификация','Архив узлов','Восстановить встроенную политику','Удалить подписку'):
+              assert action in catalog, action
+          for marker in ('case .white: "W"','case .russia: "R"','case .gemini: "G"','Text("T")','CS01Badge(category: c','Пользовательские метки','Технический паспорт','История','occurrenceOnly: occurrence','CS01LogicalView','CS01ArchiveView'):
+              assert marker in s, marker
+          assert 'session.occurrences(row).contains { c.matches($0) }' in catalog
+          assert 'peers.contains { c.matches($0) }' in catalog
+          print('Compact navigation and preserved UI surface contract verified')
+          PY
+      - name: Verify direct catalog apply contract
+        working-directory: apple
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          s = Path('ApplicationLibrary/Views/Setting/CS01SubscriptionView.swift').read_text()
+          g = Path('ApplicationLibrary/Views/Setting/LocalGeneratorView.swift').read_text()
+          assert 'cs01.catalog.apply' in s and 'Применить изменения' in s and 'recipe.needsApply(signature)' in s
+          assert 'recipe.sourceID == session.sourceID' in s
+          apply = g[g.index('static func applyCatalogPolicy('):g.index('private static func replaceGeneratedProfile(')]
+          for marker in ('recipe.sourceID == sourceID','store.lastSnapshotDigest == CS01Store.snapshotDigest(raw)','signature == expectedSignature','validateGraph(json, query: recipe.query) == true','start: false','restoreBytes(before[2], to: recipeURL)'):
+              assert marker in apply, marker
+          assert 'loadSource(' not in apply and 'freshOnly:' not in apply
+          assert 'startIfDisconnected: start' in g
+          print('Pinned-source apply, validation, rollback and no-autostart contract verified')
+          PY
