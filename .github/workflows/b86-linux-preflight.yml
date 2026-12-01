@@ -14,6 +14,7 @@ jobs:
         with:
           repository: eliassmail-dotcom/sing-box-for-apple
           ref: db949ec90ee5cbd30fbfa6333b7de9e71a0de2df
+          fetch-depth: 0
           path: apple
           persist-credentials: false
       - uses: actions/setup-node@v4
