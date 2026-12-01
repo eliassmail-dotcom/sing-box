@@ -46,12 +46,15 @@ jobs:
           assert 'NavigationLink(isActive: $showCatalog)' in workspace
           assert 'CS01Counts(' not in workspace
           assert 'CS01Counts(summary: summary' in catalog and 'DisclosureGroup(isExpanded: $showSourceDetails)' in catalog
-          for action in ('Обновить подписку','Настройки источника','Фильтрация подписки','Классификация','Архив узлов','Восстановить встроенную политику','Удалить подписку'):
+          for action in ('Обновить подписку','Настройки источника','Фильтрация подписки','Правила классификации','Архив узлов','Восстановить встроенную политику','Удалить подписку'):
               assert action in catalog, action
           for marker in ('case .white: "W"','case .russia: "R"','case .gemini: "G"','Text("T")','CS01Badge(category: c','Пользовательские метки','Технический паспорт','История','occurrenceOnly: occurrence','CS01LogicalView','CS01ArchiveView'):
               assert marker in s, marker
           assert 'session.occurrences(row).contains { c.matches($0) }' in catalog
           assert 'peers.contains { c.matches($0) }' in catalog
+          assert 'cs01.classification.open' in catalog and 'tags.insert("Основные", at: 0)' in catalog
+          assert 'Section("Группы генератора")' in s and 'scopeKey: "pool:" + pool.rawValue' in s
+          assert 'scopeKey: "base"' in s and 'scopeKey: "technical"' in s
           print('Compact navigation and preserved UI surface contract verified')
           PY
       - name: Verify direct catalog apply contract
