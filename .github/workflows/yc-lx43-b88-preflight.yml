@@ -84,7 +84,19 @@ jobs:
                       entries[key]=digest
               Path(p).write_text(''.join(f'{m} {v} {h}\n' for (m,v),h in sorted(entries.items())))
           PY
-          git add docs-lx/lx-changelog.md go.mod go.sum test/go.mod test/go.sum
+          # Upstream replaced quadratic duplicate detection with a map and
+          # removed slices; YC still uses slices in migrateSmartSelection.
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('protocol/group/selector.go')
+          s=p.read_text()
+          assert 'func migrateSmartSelection(' in s and 'slices.Contains(tags, selected)' in s
+          assert 'tagSet := make(map[string]struct{}, len(outbound.tags))' in s
+          assert '\t"slices"\n' not in s and s.count('\t"net"\n')==1
+          p.write_text(s.replace('\t"net"\n','\t"net"\n\t"slices"\n'))
+          PY
+          gofmt -w protocol/group/selector.go
+          git add docs-lx/lx-changelog.md go.mod go.sum test/go.mod test/go.sum protocol/group/selector.go
           git diff --cached --check
           git diff --cached --stat
           git -c user.name=ci -c user.email=ci@localhost commit -m 'Integrate pinned LX43 upstream delta onto YC B87'
