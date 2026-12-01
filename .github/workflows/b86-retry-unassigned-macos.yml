@@ -1,8 +1,8 @@
 name: B86 retry unassigned macOS
 on:
   workflow_run:
-    workflows: ['YC b86 Config Studio direct profile apply delivery', 'YC b86 Config Studio SDK26 fallback delivery']
-    branches: [build/b86-cs012-apply, build/b86-cs012-apply-sdk26-fallback]
+    workflows: ['YC b86 Config Studio direct profile apply delivery', 'YC b86 Config Studio SDK26 fallback delivery', 'YC b87 named fallback catalog delivery']
+    branches: [build/b86-cs012-apply, build/b86-cs012-apply-sdk26-fallback, build/b87-fallback-catalog]
     types: [completed]
 permissions:
   actions: write
@@ -31,7 +31,8 @@ jobs:
           case "$(jq -r .head_branch <<<"$meta")|$(jq -r .head_sha <<<"$meta")|$(jq -r .path <<<"$meta")" in
             "build/b86-cs012-apply|3ab3a5e9930a92f33e21bcc18212cc7d8511f092|.github/workflows/b86-cs012-apply.yml") ;;
             "build/b86-cs012-apply-sdk26-fallback|3b807740446e4e98a6ee28b85558f047ab61779b|.github/workflows/b86-cs012-apply-sdk26-fallback.yml") ;;
-            *) echo "Not an approved exact B86 build"; exit 0 ;;
+            "build/b87-fallback-catalog|6856be874244786b181f01940793d132c08d68ff|.github/workflows/b87-fallback-catalog.yml") ;;
+            *) echo "Not an approved exact build"; exit 0 ;;
           esac
           if [[ "$(jq -r .run_attempt <<<"$meta")" != "$EXPECTED_ATTEMPT" || "$(jq -r .status <<<"$meta")" != completed || "$(jq -r .conclusion <<<"$meta")" != failure ]]; then
             echo "The run state changed; do not retry."; exit 0
