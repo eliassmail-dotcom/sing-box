@@ -1,0 +1,46 @@
+name: B86 retry unassigned macOS
+on:
+  workflow_run:
+    workflows: ['YC b86 Config Studio direct profile apply delivery', 'YC b86 Config Studio SDK26 fallback delivery']
+    branches: [build/b86-cs012-apply, build/b86-cs012-apply-sdk26-fallback]
+    types: [completed]
+permissions:
+  actions: write
+  contents: read
+jobs:
+  retry-unassigned:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.run_attempt < 6
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: b86-retry-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      EXPECTED_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+    steps:
+      - name: Retry only a cancelled build that never acquired a runner
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ && "$EXPECTED_ATTEMPT" =~ ^[1-5]$ ]]
+          meta=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID")
+          test "$(jq -r .head_repository.full_name <<<"$meta")" = "$GH_REPO"
+          case "$(jq -r .event <<<"$meta")" in push|workflow_dispatch) ;; *) exit 1 ;; esac
+          case "$(jq -r .head_branch <<<"$meta")|$(jq -r .head_sha <<<"$meta")|$(jq -r .path <<<"$meta")" in
+            "build/b86-cs012-apply|3ab3a5e9930a92f33e21bcc18212cc7d8511f092|.github/workflows/b86-cs012-apply.yml") ;;
+            "build/b86-cs012-apply-sdk26-fallback|3b807740446e4e98a6ee28b85558f047ab61779b|.github/workflows/b86-cs012-apply-sdk26-fallback.yml") ;;
+            *) echo "Not an approved exact B86 build"; exit 0 ;;
+          esac
+          if [[ "$(jq -r .run_attempt <<<"$meta")" != "$EXPECTED_ATTEMPT" || "$(jq -r .status <<<"$meta")" != completed || "$(jq -r .conclusion <<<"$meta")" != failure ]]; then
+            echo "The run state changed; do not retry."; exit 0
+          fi
+          jobs=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$EXPECTED_ATTEMPT/jobs?per_page=100")
+          matches=$(jq '[.jobs[] | select(.name=="build" and .conclusion=="cancelled" and ((.runner_name // "")=="") and ((.steps // []) | length == 0))]' <<<"$jobs")
+          if [[ "$(jq length <<<"$matches")" != 1 ]]; then
+            echo "Not a runner acquisition cancellation. Never retry a compiler, test or signing failure here."; exit 0
+          fi
+          job=$(jq -r '.[0].id' <<<"$matches")
+          gh api --method POST "repos/$GH_REPO/actions/jobs/$job/rerun"
+          echo "Requested bounded retry of unassigned macOS job $job, attempt $EXPECTED_ATTEMPT." >> "$GITHUB_STEP_SUMMARY"
