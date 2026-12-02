@@ -90,7 +90,37 @@ jobs:
                       entries[key]=digest
               Path(p).write_text(''.join(f'{m} {v} {h}\n' for (m,v),h in sorted(entries.items())))
           PY
-          git add docs-lx/lx-changelog.md go.mod go.sum test/go.mod test/go.sum
+          # Normalize upstream SPEC EOF, retaining content and strict diff gate.
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('SPECS/TASKS/171-UPSTREAM_SYNC_1_14_7/SPEC.md')
+          p.write_text(p.read_text().rstrip()+'\n')
+          PY
+          # Stable mux drops the B89 dev min_streams policy. Port that fix
+          # on top of the new stable implementation, including its waiters.
+          mkdir -p third_party
+          go mod download -json github.com/sagernet/sing-mux@v0.3.10-0.20261130041420-bc4e03cf6f04 > "$RUNNER_TEMP/mux.json"
+          muxdir="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["Dir"])' "$RUNNER_TEMP/mux.json")"
+          test -d "$muxdir"
+          cp -a "$muxdir" third_party/sing-mux
+          chmod -R u+w third_party/sing-mux
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('third_party/sing-mux/client.go')
+          s=p.read_text()
+          a='\tif client.maxStreams == 0 && client.maxConnections == 0 {\n\t\tclient.minStreams = 8\n\t}\n'
+          b='\t} else {\n\t\tif c.maxStreams > 0 && numStreams < c.maxStreams {\n\t\t\treturn session\n\t\t}\n\t}\n'
+          assert s.count(a)==s.count(b)==1 and s.count('import (\n')==1
+          s=s.replace(a,'').replace(b,'\t} else if numStreams < c.sessionStreamLimit() {\n\t\treturn session\n\t}\n').replace('import (\n','import (\n\t"cmp"\n',1)
+          s+='\n// YC: retain min_streams selection from 1dd833b8fc3a, on the stable mux with waiter accounting.\nfunc (c *Client) sessionStreamLimit() int { return cmp.Or(c.maxStreams, c.minStreams, 8) }\n'
+          p.write_text(s)
+          Path('third_party/sing-mux/yc_policy_test.go').write_text('package mux\n\nimport "testing"\n\nfunc TestYCSessionStreamLimit(t *testing.T) {\n for _, c := range []struct{ max,min,want int }{{0,0,8},{0,3,3},{4,3,4}} {\n if got:=(&Client{maxStreams:c.max,minStreams:c.min}).sessionStreamLimit();got!=c.want {t.Fatalf("got %d, want %d",got,c.want)}\n }\n}\n')
+          Path('third_party/sing-mux/YC-ORIGIN.md').write_text('Source: github.com/sagernet/sing-mux@v0.3.10-0.20261130041420-bc4e03cf6f04 (module checksum verified by Go).\nLocal change: retain the B89 min_streams policy from 1dd833b8fc3a with stable waiter accounting; new unit test.\n')
+          PY
+          gofmt -w third_party/sing-mux/client.go third_party/sing-mux/yc_policy_test.go
+          go mod edit -replace github.com/sagernet/sing-mux=./third_party/sing-mux
+          (cd test && go mod edit -replace github.com/sagernet/sing-mux=../third_party/sing-mux)
+          git add docs-lx/lx-changelog.md go.mod go.sum test/go.mod test/go.sum SPECS/TASKS/171-UPSTREAM_SYNC_1_14_7/SPEC.md third_party/sing-mux
           git diff --cached --check
           git diff --cached --stat
           git -c user.name=ci -c user.email=ci@localhost commit -m 'Integrate pinned LX44 upstream delta onto YC B89'
@@ -104,6 +134,7 @@ jobs:
       - name: Compile and run regression tests
         run: |
           set -euo pipefail
+          go test -race -count=1 -timeout=3m github.com/sagernet/sing-mux -run TestYCSessionStreamLimit
           go build -ldflags '-checklinkname=0' -tags "$LX_TAGS" ./...
           go test -race -count=1 -timeout=12m -ldflags '-checklinkname=0' -tags "$LX_TAGS" ./adapter/outbound/ ./common/lxsniffguard/ ./common/dialer/ ./common/urltest/ ./common/tls/... ./common/badtls/... ./common/ktls/... ./option/ ./route/... ./protocol/group/... ./protocol/vless/ ./protocol/chain/... ./transport/v2rayxhttp/... ./common/finalmask/... ./experimental/libbox/... ./service/oomkiller/... ./common/lxtrace/... ./common/srs/... ./common/stun/... ./dns/... ./daemon/ ./protocol/http/... ./protocol/mixed/... ./protocol/socks/... ./protocol/tun/... ./lxd/... ./common/lxhandshake/...
           go test -count=1 -timeout=8m -ldflags '-checklinkname=0' -tags "$LX_TAGS" ./protocol/vless/encryption/
