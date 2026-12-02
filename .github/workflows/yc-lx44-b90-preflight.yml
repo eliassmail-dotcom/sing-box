@@ -120,7 +120,19 @@ jobs:
           gofmt -w third_party/sing-mux/client.go third_party/sing-mux/yc_policy_test.go
           go mod edit -replace github.com/sagernet/sing-mux=./third_party/sing-mux
           (cd test && go mod edit -replace github.com/sagernet/sing-mux=../third_party/sing-mux)
-          git add docs-lx/lx-changelog.md go.mod go.sum test/go.mod test/go.sum SPECS/TASKS/171-UPSTREAM_SYNC_1_14_7/SPEC.md third_party/sing-mux
+          # SPEC171 removed the internal interfaceType parameters. Preserve
+          # YC's IP Race callback with the new upstream dialer signature.
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('common/dialer/resolve.go')
+          s=p.read_text()
+          a='d.dialer.DialParallelNetwork(raceCtx, network, destination, []netip.Addr{address}, strategy, interfaceType, fallbackInterfaceType, fallbackDelay)'
+          b='d.dialer.DialParallelNetwork(raceCtx, network, destination, []netip.Addr{address}, strategy, fallbackDelay)'
+          assert s.count(a)==1
+          p.write_text(s.replace(a,b))
+          PY
+          gofmt -w common/dialer/resolve.go
+          git add docs-lx/lx-changelog.md go.mod go.sum test/go.mod test/go.sum SPECS/TASKS/171-UPSTREAM_SYNC_1_14_7/SPEC.md third_party/sing-mux common/dialer/resolve.go
           git diff --cached --check
           git diff --cached --stat
           git -c user.name=ci -c user.email=ci@localhost commit -m 'Integrate pinned LX44 upstream delta onto YC B89'
