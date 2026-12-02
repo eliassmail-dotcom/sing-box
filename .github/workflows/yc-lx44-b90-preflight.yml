@@ -39,7 +39,28 @@ jobs:
       - name: Three-way integration preserving YC source and CI
         run: |
           set -euo pipefail
-          git apply --3way --index "$RUNNER_TEMP/lx44.patch" || { git status --short; git diff --cc; exit 1; }
+          if ! git apply --3way --index "$RUNNER_TEMP/lx44.patch"; then
+            test "$(git diff --name-only --diff-filter=U)" = common/tls/reality_client.go
+            python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p=Path('common/tls/reality_client.go')
+          s=p.read_text()
+          pattern=r'<<<<<<< ours\n\s*go realityClientFallback\(ctx, uConn, e.uClient.ServerName\(\), e.uClient.id\)\n\s*return nil, lxRealityVerificationFailure\{\}\n=======\n\s*go realityClientFallback\(e.ctx, e.HandshakeTimeout\(\), uConn, e.uClient.ServerName\(\), e.uClient.id\)\n\s*return nil, errRealityVerificationFailed\n>>>>>>> theirs'
+          s,n=re.subn(pattern,'\t\tgo realityClientFallback(e.ctx, e.HandshakeTimeout(), uConn, e.uClient.ServerName(), e.uClient.id)\n\t\treturn nil, lxRealityVerificationFailure{}',s)
+          assert n==1
+          p.write_text(s)
+          p=Path('common/tls/reality_verification_error_lx.go')
+          s=p.read_text()
+          assert 'func (lxRealityVerificationFailure) LXIPRaceDefinitiveFailure() bool { return true }' in s
+          # Let the new upstream connection owner recognize this error without
+          # removing the typed authentication failure used by YC IP Race.
+          p.write_text(s+'\nfunc (lxRealityVerificationFailure) Is(target error) bool { return target == errRealityVerificationFailed }\n')
+          Path('common/tls/reality_verification_error_lx_test.go').write_text('package tls\n\nimport ("errors"; "testing")\n\nfunc TestLXRealityFailurePreservesUpstreamIdentity(t *testing.T) {\n e := lxRealityVerificationFailure{}\n if !errors.Is(e, errRealityVerificationFailed) || !e.LXIPRaceDefinitiveFailure() { t.Fatal("lost upstream or IP Race error identity") }\n}\n')
+          PY
+            gofmt -w common/tls/reality_client.go common/tls/reality_verification_error_lx.go common/tls/reality_verification_error_lx_test.go
+            git add common/tls/reality_client.go common/tls/reality_verification_error_lx.go common/tls/reality_verification_error_lx_test.go
+          fi
           test -z "$(git ls-files -u)"
           # LX44 dependency sync: adopt stable upstream module pins, not older
           # divergent development revisions. Preserve every checksum.
