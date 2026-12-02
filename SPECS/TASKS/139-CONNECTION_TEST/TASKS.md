@@ -121,4 +121,16 @@ release 2 is scoped from its field experience.
 - [x] Released: `v1.14.6-lx.42-rc.1`, `v1.14.6-lx.42`
 - [x] Live: the owner's router through the launcher (`stun.rtc.yandex.net` went direct by the rule, stages shown); L×Box dev.171 on the emulator with rc.1 (the routed path equals the explicit node of the final, a rule moves STUN to direct, the stage tree matches the route, `reject` shows a failed `route`)
 - [ ] `sing-box api stun` stage output against a live daemon
-- [ ] `StartNetworkQualityTest` keeps the upstream meaning of the empty tag — open question
+
+### Stage 15 — network quality test through the router (2026-12-01, §3.6)
+
+- [x] SPEC §3.6, criteria 17–21, HISTORY.md; owner's decisions: an empty tag of `StartNetworkQualityTest` goes through the router, no stages
+- [x] The owner's approval of the section (2026-12-01); the limit: one quality test through the router at a time
+- [x] Unfolding of a manual group on the `outboundTag` path (§4, criterion 22), a test
+- [x] Daemon: the lx file (a dialer through the router, every connection a probe, a test slot, the router's refusal reason in the connection error), the stub; one `// lx:` block in `StartNetworkQualityTest`
+- [x] `http3` with an empty tag — an explicit error
+- [x] Tests: criteria 17–20 and 22 (`-race`); HTTP/3 with a tag was not run (the path is upstream)
+- [x] Measurement on the NanoPi (criterion 21): speed within 3.4 %, RPM lower by 21–38 % (the way it is measured), figures in the report and the changelog
+- [ ] Release; the version goes to the AI PM
+- [ ] Open: the speed ceiling of the pipe on a channel faster than 100 Mbps; a comparable RPM through the router
+- [ ] Open: HTTP/3 through the router (a pipe with backpressure instead of dropping)

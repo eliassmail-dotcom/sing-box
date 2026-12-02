@@ -5,6 +5,54 @@
 How [SPEC 139](SPEC.md) changed and what was rejected. The current state is
 in SPEC.md.
 
+## 2026-12-01 — a manual group on the `outboundTag` path is unfolded to the node
+
+**Before.** A connection test with the tag of a manual group wrote the
+`dial` stage with the tag of the group itself and the type `selector`,
+with no `group` stage: the client could not see which node the test went
+through. The path through the router unfolded the selection. The defect
+was found by the clients (L×Box 779, launcher SPEC 200).
+
+**Now (owner, 2026-12-01).** Both paths write the same: a `group` for each
+manual group of the chain, `dial` with the final node and `via_group` (§4,
+criterion 22). The connection is still opened through the group itself.
+
+## 2026-12-01 — the network quality test goes through the router
+
+**Before.** §3.5 left `StartNetworkQualityTest` with the upstream meaning
+of the empty tag and recorded it as an open question: every connection of
+the test opened on `route.final`, the router was not called. The code is
+upstream, the fork did not touch it.
+
+**Why it changed.** The same argument as for STUN: an empty tag must not
+mean two things in one core. The owner asked for an interface for this
+test in L×Box and the launcher, and its "routing rules" item has to show
+the path of real traffic.
+
+**Decision (owner, 2026-12-01).** An empty tag goes through the router
+(§3.6). The test has no stages; one quality test through the router runs
+at a time (owner, 2026-12-01).
+
+**Accepted limitation (owner, 2026-12-01).** RPM through the router is
+21–38 % lower than with a tag (§3.6, Accuracy) and stays that way: an
+application behind the TUN gets its TCP connection at once as well, and
+the node setup lands in its TLS time. The two RPM values are not compared
+with each other.
+
+**Rejected.**
+- Stages in this test (of the first connection to each destination, or
+  of all): there are dozens of connections, their path is almost always
+  the same, and stages would cost new protocol fields, a second libbox
+  method and a repeat of the upstream test call in the lx file. The path
+  to the test host is shown by `StartConnectionTest`.
+- Taking the test out of the slot limit: the test is real load on a node,
+  several quality tests at once would distort each other.
+- HTTP/3 through the packet pipe of §3.5 as it is: the pipe drops packets
+  when full, the speed would be understated. Until the pipe is reworked,
+  `http3` with an empty tag returns an error.
+- A silent fallback of `http3` with an empty tag to `route.final`: it
+  would bring back the same bypass of the rules.
+
 ## 2026-12-01 — the STUN test goes through the router
 
 **Before.** §7 left the NAT type to upstream `StartSTUNTest` as it was. With

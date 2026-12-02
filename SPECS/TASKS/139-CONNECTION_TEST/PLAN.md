@@ -229,6 +229,34 @@ submodule.
 - **Limits.** One of the 4 test slots; no timeout of its own, a safety cap
   of 2 minutes.
 
+## 9. Network quality test through the router (§3.6)
+
+- **Entry.** A `// lx:` block in `StartNetworkQualityTest` (upstream)
+  takes, for an empty tag, a dialer and a slot release function from the
+  lx file and passes the dialer to the upstream code in place of
+  `resolveOutbound`. The stub without `with_lx_command` returns "not
+  handled". The rest of the upstream function, including the sending of
+  progress, is untouched.
+- **Dialer.** An `N.Dialer` whose `DialContext` for TCP creates a
+  `net.Pipe`, gives the client end to the test and the server end to
+  `RouteConnectionEx` with `connectionTestMetadata` (inbound type
+  `lx-nq-test`), as `runViaRouter` of the connection test does.
+  `common/networkquality` does not change.
+- **Probe.** Each connection runs under `lxtrace.Options{Probe: true}`
+  without stage emission, so the rule counters do not count it.
+- **Refusal.** The pipe returns to the test at once, the refusal of the
+  router arrives later through `onClose`. The client end is wrapped:
+  after the pipe closes, its reads and writes return the router's refusal
+  reason, and it lands in the upstream error text of the test.
+- **HTTP/3.** `request.Http3` with an empty tag is an error before the
+  slot and before the first connection.
+- **Limits.** Its own slot for one quality test and one
+  `connectionTestSlots` slot for the whole run; both are taken without
+  waiting.
+- **Manual group by tag (§4).** Before `dial`, `runViaNode` writes a
+  `group` for each selector of the chain and names the final node with
+  `via_group` in `dial`; the dial goes through `t.detour`, as before.
+
 ## Upstream touch zone
 
 | File | Insertions |
