@@ -6,12 +6,12 @@ on:
   workflow_dispatch:
 concurrency:
   group: yc-cs2-native-validation
-  cancel-in-progress: true
+  cancel-in-progress: false
 permissions:
   contents: read
   actions: read
 env:
-  APPLE_SHA: 3fdd3bcd979e471d3649f8ee8a5002188c710b0f
+  APPLE_SHA: 967e6ad1897234ba0b6c411cd816a044f5dc7527
   CORE_FRAMEWORK_RUN: "46867898158"
   SYNC_SHA: c84b45e2c82450ab2730c7c987952736358791d0
   CORE_PREFLIGHT_RUN: "46867681030"
@@ -65,7 +65,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$APPLE_SHA"
-          node --test scripts/test_cs2_policy.mjs scripts/test_cs2_topology.mjs scripts/test_cs2_resources.mjs
+          node --test scripts/test_cs2_policy.mjs scripts/test_cs2_topology.mjs scripts/test_cs2_resources.mjs scripts/test_cs2_aggregate.mjs
           node scripts/test_local_generator_v2.mjs
       - name: Verify compact Config Studio preserves existing functions
         working-directory: apple
@@ -224,11 +224,11 @@ jobs:
           xcodebuild build-for-testing -quiet -skipPackagePluginValidation \
             -clonedSourcePackagesDirPath "$PWD/build/SourcePackages" -disableAutomaticPackageResolution \
             -scheme SFI -configuration Debug -destination 'generic/platform=iOS Simulator' ARCHS=arm64 CODE_SIGN_IDENTITY=-
-      - name: Run all 252 native tests (two isolated hosts, one warm simulator)
+      - name: Run all 257 native tests (two isolated hosts, one warm simulator)
         working-directory: apple
         run: |
           set -euo pipefail
-          python3 -u scripts/run_release_ios_tests.py --expected-tests 252
+          python3 -u scripts/run_release_ios_tests.py --expected-tests 257
           bash scripts/verify_release_ios_tests.sh
       - name: Upload XCTest evidence
         if: always()
