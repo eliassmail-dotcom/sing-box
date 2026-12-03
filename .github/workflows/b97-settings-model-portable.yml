@@ -1,0 +1,88 @@
+name: B97 portable execution of exact profile settings model
+on:
+  push:
+    branches: [build/b97-cs21-settings]
+    paths: ['.github/workflows/b97-settings-model-portable.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: eliassmail-dotcom/sing-box-for-apple
+          ref: 50d80412094b1eb1d08c25af2ea34b2b206f92ea
+          path: apple
+          persist-credentials: false
+      - name: Compile exact Foundation model with Linux-only SHA256 adapter and execute tests
+        working-directory: apple
+        run: |
+          set -euo pipefail
+          swiftc --version
+          python3 - <<'PY'
+          from pathlib import Path
+          s=Path('Library/Network/LXProfileOverrides.swift').read_text()
+          model=s[s.index('// CS2.1: lossless profile-bound edits.'):]
+          g=Path('Library/Network/GroupPresentationSettings.swift').read_text()
+          groups=g[g.index('    private static func providerPairTags('):g.index('    public static func providerPairTags(in groups:')]
+          groups+=g[g.index('    public static func providerPairTags(inConfigOutbounds'):g.index('    public static func tagsFromConfig')]
+          t=Path('SFUnitTests/LXProfileOverridesTests.swift').read_text()
+          fixture=t[t.index('    private var studioFixture:'):t.index('    func testStudioNoOpAndProfileIsolation')]
+          tests=t[t.index('    func testStudioRuleIdentitySurvivesReorderButNotChangedCondition'):t.rindex('\n}')]
+          adapter=r'''
+          import Foundation
+          import XCTest
+          // Linux test adapter only. App uses Apple CryptoKit unchanged.
+          enum SHA256 {
+              static func hash(data: Data) -> [UInt8] {
+                  let p=Process(), input=Pipe(), output=Pipe()
+                  p.executableURL=URL(fileURLWithPath:"/usr/bin/sha256sum")
+                  p.standardInput=input; p.standardOutput=output
+                  try! p.run()
+                  input.fileHandleForWriting.write(data)
+                  try! input.fileHandleForWriting.close()
+                  let digest=String(decoding:output.fileHandleForReading.readDataToEndOfFile(),as:UTF8.self).split(separator:" ")[0]
+                  p.waitUntilExit()
+                  precondition(p.terminationStatus==0 && digest.count==64)
+                  return stride(from:0,to:64,by:2).map { offset in
+                      let start=digest.index(digest.startIndex,offsetBy:offset)
+                      let end=digest.index(start,offsetBy:2)
+                      return UInt8(digest[start..<end],radix:16)!
+                  }
+              }
+          }
+          public enum LXProfileOverrides {
+              public static let preferredFallbackTag = "Авто · Умный"
+              public enum OverrideError: Error { case invalidJSON; case invalidOption(String) }
+          }
+          public enum GroupPresentationSettings {
+          '''
+          body=adapter+groups+'\n}\n'+model+'\nfinal class PortableTests: XCTestCase {\n'
+          body+='    private func parsed(_ json:String) throws -> [String:Any] { try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String:Any]) }\n'
+          body+=fixture+tests+r'''
+              func testNoOpAndDuplicateRuleGuard() throws {
+                  XCTAssertEqual(try LXStudioConfiguration.apply(studioFixture, edits: []),studioFixture)
+                  let field=try XCTUnwrap(LXStudioConfiguration.fields(studioFixture).first{$0.title=="Правило 1"})
+                  let edit=try XCTUnwrap(field.edit(value:["direct"]))
+                  var root=try parsed(studioFixture)
+                  var route=try XCTUnwrap(root["route"] as? [String:Any])
+                  var rules=try XCTUnwrap(route["rules"] as? [[String:Any]])
+                  rules.append(rules[0]);route["rules"]=rules;root["route"]=route
+                  let duplicated=String(decoding:try JSONSerialization.data(withJSONObject:root),as:UTF8.self)
+                  XCTAssertThrowsError(try LXStudioConfiguration.apply(duplicated,edits:[edit]))
+              }
+          }
+          XCTMain([testCase([
+              ("ruleIdentity",PortableTests.testStudioRuleIdentitySurvivesReorderButNotChangedCondition),
+              ("poolRebase",PortableTests.testStudioPoolDeltaRebasesAndRejectsChangedSelectedLeaf),
+              ("dnsAndTailscale",PortableTests.testStudioDNSAndTailscalePreserveUnrelatedFields),
+              ("noOpAndDuplicates",PortableTests.testNoOpAndDuplicateRuleGuard)
+          ])])
+          '''
+          Path('/tmp/cs21-model.swift').write_text(body)
+          PY
+          swiftc -swift-version 5 /tmp/cs21-model.swift -o /tmp/cs21-model
+          /tmp/cs21-model
