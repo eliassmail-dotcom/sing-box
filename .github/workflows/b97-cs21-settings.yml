@@ -47,6 +47,7 @@ jobs:
         with:
           repository: eliassmail-dotcom/sing-box-for-apple
           ref: ${{ env.APPLE_SHA }}
+          fetch-depth: 0
           path: apple
           persist-credentials: false
       - uses: actions/setup-node@v4
