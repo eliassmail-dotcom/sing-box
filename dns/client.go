@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
@@ -51,7 +52,8 @@ type Client struct {
 	logger            logger.ContextLogger
 	cache             *freelru.Cache[dnsCacheKey, *dns.Msg]
 	cacheLock         compatible.Map[dnsExchangeKey, chan struct{}]
-	backgroundRefresh compatible.Map[dnsCacheKey, struct{}]
+	backgroundRefresh compatible.Map[dnsExchangeKey, struct{}]
+	networkEpoch atomic.Uint64
 }
 
 type ClientOptions struct {
@@ -100,6 +102,7 @@ type dnsCacheKey struct {
 type dnsExchangeKey struct {
 	dnsCacheKey
 	timeout time.Duration
+	networkEpoch uint64
 }
 
 func (k dnsCacheKey) persistentName() string {
@@ -248,6 +251,7 @@ type exchangeOperation struct {
 	disableCache    bool
 	cacheKey        dnsCacheKey
 	releaseCond     func()
+	networkEpoch uint64
 }
 
 func (o *exchangeOperation) release() {
@@ -294,11 +298,12 @@ func (c *Client) beginExchange(ctx context.Context, transport adapter.DNSTranspo
 		options:         options,
 		responseChecker: responseChecker,
 		disableCache:    disableCache,
+		networkEpoch: c.networkEpoch.Load(),
 	}
 	if !disableCache {
 		cacheKey := c.newCacheKey(transport, question, message, options)
 		operation.cacheKey = cacheKey
-		exchangeKey := dnsExchangeKey{dnsCacheKey: cacheKey, timeout: options.Timeout}
+		exchangeKey := dnsExchangeKey{dnsCacheKey: cacheKey, timeout: options.Timeout, networkEpoch: operation.networkEpoch}
 		cond, loaded := c.cacheLock.LoadOrStore(exchangeKey, make(chan struct{}))
 		if !loaded {
 			operation.releaseCond = func() {
@@ -344,6 +349,7 @@ func (c *Client) beginExchange(ctx context.Context, transport adapter.DNSTranspo
 			}
 			cacheKey = c.newCacheKey(transport, question, message, options)
 			operation.cacheKey = cacheKey
+			operation.networkEpoch = c.networkEpoch.Load()
 			loaded = false
 		}
 	}
@@ -382,7 +388,7 @@ func (c *Client) finishExchange(transport adapter.DNSTransport, operation *excha
 			rejected = !operation.responseChecker(response)
 		}
 		if rejected {
-			if !disableCache && c.rdrc != nil {
+			if !disableCache && c.rdrc != nil && operation.networkEpoch == c.networkEpoch.Load() {
 				c.rdrc.SaveRDRCAsync(transport.Tag(), question.Name, question.Qtype, c.logger)
 			}
 			logRejectedResponse(c.logger, ctx, response)
@@ -391,7 +397,7 @@ func (c *Client) finishExchange(transport adapter.DNSTransport, operation *excha
 		}
 	}
 	timeToLive := applyResponseOptions(question, response, operation.options)
-	if !disableCache {
+	if !disableCache && operation.networkEpoch == c.networkEpoch.Load() {
 		cacheKey, storable := c.finishCacheKey(transport, operation.cacheKey)
 		if storable {
 			c.storeCache(cacheKey, response, timeToLive)
@@ -510,6 +516,10 @@ func (c *Client) Lookup(ctx context.Context, transport adapter.DNSTransport, dom
 	}
 	return sortAddresses(response4, response6, strategy), nil
 }
+
+// resetExchangeGeneration detaches new lookups from pending work on the old network.
+// Keys are separate from persistent DNS cache keys; FakeIP and cached answers are not purged.
+func (c *Client) resetExchangeGeneration() { c.networkEpoch.Add(1) }
 
 func (c *Client) ClearCache() {
 	if c.cache != nil {
@@ -701,12 +711,13 @@ func applyResponseOptions(question dns.Question, response *dns.Msg, options adap
 }
 
 func (c *Client) backgroundRefreshDNS(transport adapter.DNSTransport, key dnsCacheKey, message *dns.Msg, options adapter.DNSQueryOptions) {
-	_, loaded := c.backgroundRefresh.LoadOrStore(key, struct{}{})
+	refreshKey := dnsExchangeKey{dnsCacheKey: key, networkEpoch: c.networkEpoch.Load()}
+	_, loaded := c.backgroundRefresh.LoadOrStore(refreshKey, struct{}{})
 	if loaded {
 		return
 	}
 	go func() {
-		defer c.backgroundRefresh.Delete(key)
+		defer c.backgroundRefresh.Delete(refreshKey)
 		timeout := options.Timeout
 		if timeout == 0 {
 			timeout = c.timeout
@@ -725,7 +736,7 @@ func (c *Client) backgroundRefreshDNS(transport adapter.DNSTransport, key dnsCac
 			return
 		}
 		storeKey, storable := c.finishCacheKey(transport, key)
-		if !storable {
+		if !storable || refreshKey.networkEpoch != c.networkEpoch.Load() {
 			return
 		}
 		timeToLive := applyResponseOptions(key.Question, response, options)

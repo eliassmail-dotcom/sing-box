@@ -1511,6 +1511,12 @@ func (r *Router) LookupECHPublicName(domain string) string {
 }
 
 func (r *Router) ResetNetwork() {
+	// Forget pending lookup generations both before and after the transports
+	// reset: requests arriving during a blocking reset must not pin later callers.
+	if client, ok := r.client.(*Client); ok {
+		client.resetExchangeGeneration()
+		defer client.resetExchangeGeneration()
+	}
 	for _, transport := range r.transport.Transports() {
 		transport.Reset()
 	}
