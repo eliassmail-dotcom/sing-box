@@ -28,6 +28,30 @@ required for stable tags); this changelog section is the fallback used for pre-r
 > тогда. Пользовательские ноты билингвальны там, где это важно, — в
 > [`releases/`](releases/).
 
+#### v1.14.7-lx.47
+
+Стабильный релиз поверх `v1.14.7-lx.46`, без rc: один новый экспорт libbox, бинарь `sing-box` по поведению тот же. База — sing-box `v1.14.7`. Пользовательские ноты — [`releases/v1.14.7-lx.47.md`](releases/v1.14.7-lx.47.md).
+
+- 🆕 **`InspectRuleSet` в libbox** ([SPEC 174](https://github.com/Leadaxe/sing-box-lx/blob/lx/SPECS/TASKS/174-RULE_SET_INSPECT/SPEC.md)). `InspectRuleSet(path, listLimit) (*StringBox, error)`: JSON со счётчиками по видам условий, деревом с обрезанными списками (`<ключ>_total` у обрезанных) и вердиктом `flat`/`compound`. `.srs` и исходный `.json`, AdGuard строками. Домены обходятся потоком через зеркало структуры sing (`unsafe`, раскладку стережёт `TestLXDomainSetMirror` в `lx-ci`), без `Dump()`: пик хипа на уровне обычной загрузки (47 МБ против ~357 МБ у декомпиляции на 1,67 млн суффиксов). Апстримные файлы не тронуты.
+- 🧪 Проверено: тесты `common/srs` и `experimental/libbox`; сверка с `Dump()` и замер хипа на пяти реальных наборах локально (macOS arm64); в AAR из полного прогона `lx-ci` есть `Libbox.inspectRuleSet(String, int)`. Не прогонялось: вызов на Android и из L×Box.
+
+#### v1.14.7-lx.46
+
+Стабильный релиз поверх `v1.14.7-lx.45`, без rc: legacy-сборка для старых Intel-маков и два исправления. База — sing-box `v1.14.7`. Пользовательские ноты — [`releases/v1.14.7-lx.46.md`](releases/v1.14.7-lx.46.md).
+
+- 🆕 **Legacy darwin build без naive** ([SPEC 004](https://github.com/Leadaxe/sing-box-lx/blob/lx/SPECS/TASKS/004-BUILD_CI_RELEASE/SPEC.md)). Новый ассет `sing-box-<ver>-darwin-amd64-legacy-macos-10.13.tar.gz` для Intel-маков на macOS 10.13–12, как `legacy_osx` апстрима: патченый Go 1.26.11 (`.github/setup_go_for_macos1013.sh`), `MACOSX_DEPLOYMENT_TARGET=10.13`, `LX_TAGS` минус `with_naive_outbound` и `with_purego`. Других модулей снимать не пришлось. Собирается дополнительными шагами ноги `build_darwin` amd64. arm64 legacy нет. Паспорт платформы legacy-бинаря называет свой ассет (`lxd.releasePlatformOverride`, задаётся при линковке), иначе клиент обновил бы ядро на обычный архив под macOS 13.
+- 🐛 **`rp_filter` возвращается после остановки `auto_redirect`** ([SPEC 173](https://github.com/Leadaxe/sing-box-lx/blob/lx/SPECS/TASKS/173-AUTO_REDIRECT_RP_FILTER_RESTORE/SPEC.md)). Апстримный sing-tun с `7247a83` обнуляет `rp_filter` на всех интерфейсах и не возвращает; форк запоминает ненулевые значения и возвращает их при закрытии последнего auto-redirect в namespace, если ключ всё ещё 0. Затронуты теги `v1.14.6-lx.41` … `v1.14.7-lx.45`, Linux. Проверено в namespace на ubuntu-раннере (run 46935348852); на роутере и в ветке iptables не прогонялось.
+- 🐛 **`proxy_header` не теряется в проверке соединения** ([SPEC 139](https://github.com/Leadaxe/sing-box-lx/blob/lx/SPECS/TASKS/139-CONNECTION_TEST/SPEC.md)). Стадию синтезирует горутина отправки стадий на конце dial; при быстром ответе обработчик успевал вызвать `Finish` раньше, и стадия не создавалась. `lxtrace.Trace.Flush` перед `Finish`. Проявлялось как плавающий `TestStartConnectionTest_ProxyHeaderDepthGate_LX` в `lx-ci`.
+- 🧪 Проверено: dry run релизной матрицы на `27b854a7d` (run 46935049675) зелёный целиком: legacy-шаги дали `minos=10.13` и теги без naive, обычная сборка той же ноги — `minos=13.0`; архив скачан, `otool` показывает `LC_VERSION_MIN_MACOSX 10.13`, бинарь запускается на macOS 26 (Rosetta) и проходит `check` на конфиге с vless+uTLS. Имя платформы в паспорте добавлено после этого прогона: в логе ноги darwin/amd64 прогона 46947516365 legacy-бинарь печатает `Platform: darwin-amd64-legacy-macos-10.13` и `minos=10.13`, обычный — `minos=13.0`. Тот прогон (тег на `35eb6bca8`) релиз не опубликовал: шаг Verify legacy упал на проверке `strings … | grep -qx` под `pipefail`, проверка переписана на чтение вывода `version` (`fd31e9ea0`). Не прогонялось: запуск на настоящей macOS 10.13–12.
+
+#### v1.14.7-lx.45
+
+Стабильный релиз поверх `v1.14.7-lx.44`, без rc: две небольшие правки. База та же — sing-box `v1.14.7`. Пользовательские ноты — [`releases/v1.14.7-lx.45.md`](releases/v1.14.7-lx.45.md).
+
+- 🆕 **`ClearDNSCache` в командном API** ([SPEC 172](https://github.com/Leadaxe/sing-box-lx/blob/lx/SPECS/TASKS/172-CLEAR_DNS_CACHE_RPC/SPEC.md), [singbox-launcher#158](https://github.com/Leadaxe/singbox-launcher/issues/158)). В режиме демона лаунчер убирает `clash_api`, и очистить DNS-кэш было нечем. RPC в блоке `lx_command` вызывает `ClearCache()` DNS-роутера, как Clash API `/cache/dns/flush`; FakeIP не трогает; системный кэш ОС сбрасывается только при TUN-inbound. libbox `CommandClient.ClearDNSCache()`, CLI `sing-box api dns clear-cache`. `started_service.proto` изменился: лаунчеру нужен ресинк `daemonpb`.
+- 🔧 **Таргет macOS у darwin-бинарей — 13.0** ([SPEC 004](https://github.com/Leadaxe/sing-box-lx/blob/lx/SPECS/TASKS/004-BUILD_CI_RELEASE/SPEC.md)). Нога `build_darwin` задаёт `MACOSX_DEPLOYMENT_TARGET=13.0`; раньше clang брал таргет из SDK раннера (`minos 26.0`). 13.0 — порог статической `libcronet.a`. Verify-шаг сверяет `minos` через `otool`.
+- 🧪 Проверено: тесты `daemon` и `libbox` с тегом и без, CLI против локального ядра, dry run релизной матрицы: `darwin/amd64` в CI с `minos 13.0`; нога `darwin/arm64` в CI раннер macOS не получила ни в одной попытке, поэтому arm64 собран локально той же командой — `minos 13.0`, бинарь запускается. Не прогонялось: лаунчер и L×Box с новым вызовом; запуск бинарей на macOS 13–15.
+
 #### v1.14.7-lx.44
 
 Стабильный релиз, сводит `v1.14.6-lx.44-rc.1` (не публиковался) и `v1.14.7-lx.44-rc.2`. База — sing-box `v1.14.7`, дрейф от `upstream/stable` 0. Кода сверх rc.2 нет: после его тега в ветке только документы. Пользовательские ноты — [`releases/v1.14.7-lx.44.md`](releases/v1.14.7-lx.44.md).

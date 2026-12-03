@@ -53,7 +53,7 @@ type Client struct {
 	cache             *freelru.Cache[dnsCacheKey, *dns.Msg]
 	cacheLock         compatible.Map[dnsExchangeKey, chan struct{}]
 	backgroundRefresh compatible.Map[dnsExchangeKey, struct{}]
-	networkEpoch atomic.Uint64
+	networkEpoch      atomic.Uint64
 }
 
 type ClientOptions struct {
@@ -101,7 +101,7 @@ type dnsCacheKey struct {
 
 type dnsExchangeKey struct {
 	dnsCacheKey
-	timeout time.Duration
+	timeout      time.Duration
 	networkEpoch uint64
 }
 
@@ -251,7 +251,7 @@ type exchangeOperation struct {
 	disableCache    bool
 	cacheKey        dnsCacheKey
 	releaseCond     func()
-	networkEpoch uint64
+	networkEpoch    uint64
 }
 
 func (o *exchangeOperation) release() {
@@ -298,7 +298,7 @@ func (c *Client) beginExchange(ctx context.Context, transport adapter.DNSTranspo
 		options:         options,
 		responseChecker: responseChecker,
 		disableCache:    disableCache,
-		networkEpoch: c.networkEpoch.Load(),
+		networkEpoch:    c.networkEpoch.Load(),
 	}
 	if !disableCache {
 		cacheKey := c.newCacheKey(transport, question, message, options)

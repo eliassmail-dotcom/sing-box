@@ -85,7 +85,9 @@ func (n *Node) settle(ctx context.Context, attempt *Attempt, err error) *forcedD
 	// A canceled caller (including a losing concurrent dial) is not evidence
 	// of interference. Release any pending pair without consuming its outcome.
 	if errors.Is(err, context.Canceled) || (err != nil && errors.Is(ctx.Err(), context.Canceled)) {
-		if m.pair != nil { m.pair.taken = false }
+		if m.pair != nil {
+			m.pair.taken = false
+		}
 		g.access.Unlock()
 		return nil
 	}
