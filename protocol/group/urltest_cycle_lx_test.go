@@ -253,3 +253,63 @@ func TestB54PriorityRotationKeepsProviderVariantsPrivate(t *testing.T) {
 		t.Fatal("manual hold belongs to logical node, not its previous variant")
 	}
 }
+
+
+func TestB100CycleRefreshMissingAlternative(t *testing.T) {
+	a, b := newFailoverNode("a", 0), newFailoverNode("b", 0)
+	g := newFailoverTestGroup(t, a, b)
+	g.hold = false
+	g.setSelectedTCPLx(a)
+	lxAlive(g, "a", 60)
+	got, err := g.cycleNodeWithRefresh(func(ctx context.Context, links []string, node adapter.Outbound) (uint16, error) {
+		if node.Tag() != "b" { t.Errorf("unexpected probe %s", node.Tag()); return 0, errors.New("wrong node") }
+		return 80, nil
+	})
+	if err != nil || got != "b" { t.Fatalf("want refreshed b, got %s %v", got, err) }
+	if g.history.LoadURLTestHistory("a") == nil { t.Fatal("live history lost") }
+}
+
+func TestB100CycleRefreshFailurePreservesLiveRoute(t *testing.T) {
+	a, b := newFailoverNode("a", 0), newFailoverNode("b", 0)
+	g := newFailoverTestGroup(t, a, b)
+	g.hold = false
+	g.setSelectedTCPLx(a)
+	g.setSelectedUDPLx(a)
+	lxAlive(g, "a", 60)
+	old := g.history.LoadURLTestHistory("a")
+	_, err := g.cycleNodeWithRefresh(func(context.Context, []string, adapter.Outbound) (uint16, error) {
+		return 0, errors.New("unavailable")
+	})
+	if !errors.Is(err, ErrLXNoAlternative) { t.Fatalf("unexpected error %v", err) }
+	tcp, udp := g.selectedLx()
+	if tcp != a || udp != a || g.history.LoadURLTestHistory("a") != old { t.Fatal("failed refresh changed live route or history") }
+}
+
+func TestB100CycleRefreshOnlyActiveTierAndNoQuarantineReset(t *testing.T) {
+	a, b, q, white := newFailoverNode("a", 0), newFailoverNode("b", 0), newFailoverNode("q", 0), newFailoverNode("white", 0)
+	g := newFailoverTestGroup(t, a, b, q, white)
+	g.hold = false
+	g.priorityOutbounds = map[string]bool{"a":true, "b":true, "q":true}
+	g.passiveGuard = newLXPassiveGuard()
+	g.setSelectedTCPLx(a)
+	lxAlive(g, "a", 60)
+	for _, site := range []string{"site1","site2","site3"} { g.passiveGuard.record("q", true, site) }
+	got, err := g.cycleNodeWithRefresh(func(ctx context.Context, links []string, node adapter.Outbound) (uint16, error) {
+		if node.Tag() != "b" { t.Errorf("unexpected probe %s", node.Tag()); return 0, errors.New("wrong node") }
+		return 80, nil
+	})
+	if err != nil || got != "b" || g.guardAllows("q") || g.history.LoadURLTestHistory("white") != nil { t.Fatalf("unexpected refresh result %s %v", got, err) }
+}
+
+func TestB100CycleRefreshDoesNotOverrideConcurrentFailover(t *testing.T) {
+	a, b, c := newFailoverNode("a", 0), newFailoverNode("b", 0), newFailoverNode("c", 0)
+	g := newFailoverTestGroup(t, a, b, c)
+	g.hold = false
+	g.setSelectedTCPLx(a)
+	lxAlive(g, "a", 60)
+	_, err := g.cycleNodeWithRefresh(func(ctx context.Context, links []string, node adapter.Outbound) (uint16, error) {
+		g.setSelectedTCPLx(c)
+		return 80, nil
+	})
+	if !errors.Is(err, ErrLXNoAlternative) || g.selectedForNetworkLx(N.NetworkTCP) != c { t.Fatalf("concurrent failover overwritten: %v", err) }
+}
