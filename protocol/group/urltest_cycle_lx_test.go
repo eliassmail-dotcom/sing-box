@@ -313,3 +313,20 @@ func TestB100CycleRefreshDoesNotOverrideConcurrentFailover(t *testing.T) {
 	})
 	if !errors.Is(err, ErrLXNoAlternative) || g.selectedForNetworkLx(N.NetworkTCP) != c { t.Fatalf("concurrent failover overwritten: %v", err) }
 }
+
+
+func TestB100CycleRefreshFasterAlternativeDoesNotRotateBack(t *testing.T) {
+	a, b := newFailoverNode("a", 0), newFailoverNode("b", 0)
+	g := newFailoverTestGroup(t, a, b)
+	g.hold = false
+	g.priorityOutbounds = map[string]bool{"a":true, "b":true}
+	g.tolerance = 1
+	g.setSelectedTCPLx(a)
+	lxAlive(g, "a", 120)
+	got, err := g.cycleNodeWithRefresh(func(context.Context, []string, adapter.Outbound) (uint16, error) {
+		return 10, nil
+	})
+	if err != nil || got != "b" || g.selectedForNetworkLx(N.NetworkTCP) != b {
+		t.Fatalf("want recovered faster b, got %s %v", got, err)
+	}
+}
