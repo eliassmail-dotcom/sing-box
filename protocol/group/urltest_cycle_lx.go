@@ -10,7 +10,9 @@ package group
 // The new node is held for a short period unless health probes/dials fail.
 
 import (
+	"context"
 	"errors"
+	"sync"
 	"sort"
 	"time"
 
@@ -50,7 +52,7 @@ func (s *URLTest) CycleNode() (string, error) {
 	if s.group == nil {
 		return "", ErrLXNotRunning
 	}
-	return s.group.cycleNode(0)
+	return s.group.cycleNodeWithRefresh(probeAnyURL)
 }
 
 func (g *URLTestGroup) cycleNode(depth int) (string, error) {
@@ -162,4 +164,150 @@ func (g *URLTestGroup) cycleNode(depth int) (string, error) {
 	invalidateReachability(g.ctx)
 	g.history.NotifyUpdated()
 	return next.realTag, nil
+}
+
+
+// A manual rotation must not fail solely because alternatives have no cached
+// sample. Probe only missing, non-quarantined leaves of the active tier.
+// No forced group run (which can delete the live node's history or reselect
+// the strategy), no network I/O under updateAccess, no quarantine reset.
+const lxCycleRefreshTimeout = 8 * time.Second
+const lxCycleRefreshConcurrency = 6
+
+type lxCycleProbe func(context.Context, []string, adapter.Outbound) (uint16, error)
+
+type lxCycleRefreshScope struct {
+	group *URLTestGroup
+	current string
+	links []string
+	nodes []adapter.Outbound
+}
+
+func (g *URLTestGroup) cycleRefreshScope(depth int) lxCycleRefreshScope {
+	if depth >= lxCycleMaxDepth {
+		return lxCycleRefreshScope{}
+	}
+	g.updateAccess.Lock()
+	if g.balancer != nil || g.history == nil || g.closed.Load() {
+		g.updateAccess.Unlock()
+		return lxCycleRefreshScope{}
+	}
+	current, _ := g.selectedLx()
+	if len(g.priorityOutbounds) > 0 {
+		current, _ = g.selectPriority(N.NetworkTCP)
+	} else if current == nil {
+		current, _ = g.Select(N.NetworkTCP)
+	}
+	if nested, ok := current.(*URLTest); ok && nested.group != nil &&
+		(len(g.priorityOutbounds) == 0 || !nested.group.hold) {
+		g.updateAccess.Unlock()
+		return nested.group.cycleRefreshScope(depth+1)
+	}
+	defer g.updateAccess.Unlock()
+	scope := lxCycleRefreshScope{group: g, links: append([]string(nil), g.probeLinks()...)}
+	tier := 2
+	if current != nil {
+		scope.current = RealTag(current, N.NetworkTCP)
+		tier = g.priorityTier(current.Tag())
+	}
+	seen := map[string]bool{}
+	for _, node := range g.outbounds {
+		if !supportsNetwork(node, N.NetworkTCP) || (len(g.priorityOutbounds) > 0 && g.priorityTier(node.Tag()) != tier) {
+			continue
+		}
+		tag := RealTag(node, N.NetworkTCP)
+		if tag == "" || tag == scope.current || seen[tag] || !g.guardAllows(tag) || g.history.LoadURLTestHistory(tag) != nil {
+			continue
+		}
+		// Probe a resolved leaf, not a group which can rotate its own route.
+		leaf := node
+		if _, grouped := node.(adapter.OutboundGroup); grouped || node.Tag() != tag {
+			if g.outbound == nil {
+				continue
+			}
+			var ok bool
+			leaf, ok = g.outbound.Outbound(tag)
+			if !ok || leaf == nil {
+				continue
+			}
+		}
+		if _, grouped := leaf.(adapter.OutboundGroup); grouped || !supportsNetwork(leaf, N.NetworkTCP) {
+			continue
+		}
+		seen[tag] = true
+		scope.nodes = append(scope.nodes, leaf)
+	}
+	return scope
+}
+
+func (g *URLTestGroup) cycleNodeWithRefresh(probe lxCycleProbe) (string, error) {
+	// Preserve the fast path and all existing priority/hold rules.
+	if !g.cycleRefreshRunning.CompareAndSwap(false, true) {
+		return "", ErrLXNoAlternative
+	}
+	defer g.cycleRefreshRunning.Store(false)
+	tag, err := g.cycleNode(0)
+	if !errors.Is(err, ErrLXNoAlternative) {
+		return tag, err
+	}
+	scope := g.cycleRefreshScope(0)
+	if scope.group == nil || len(scope.nodes) == 0 || scope.group.ctx == nil {
+		return "", err
+	}
+	// Join no destructive manual run: these are positive-evidence-only probes.
+	// An independent scheduled check still owns its normal history semantics.
+	ctx, cancel := context.WithTimeout(scope.group.ctx, lxCycleRefreshTimeout)
+	defer cancel()
+	// Also stop if the parent is torn down while probing a child.
+	stop := context.AfterFunc(g.ctx, cancel)
+	defer stop()
+	type result struct {
+		tag string
+		delay uint16
+	}
+	results := make(chan result, len(scope.nodes))
+	semaphore := make(chan struct{}, lxCycleRefreshConcurrency)
+	var workers sync.WaitGroup
+	for _, node := range scope.nodes {
+		workers.Add(1)
+		go func(node adapter.Outbound) {
+			defer workers.Done()
+			select {
+			case semaphore <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func(){ <-semaphore }()
+			if ctx.Err() != nil || !scope.group.guardAllows(node.Tag()) { return }
+			delay, probeErr := probe(ctx, scope.links, node)
+			if probeErr == nil && ctx.Err() == nil {
+				results <- result{tag: node.Tag(), delay: delay}
+			}
+		}(node)
+	}
+	go func(){ workers.Wait(); close(results) }()
+	// Do not wait on a misbehaving dial after the overall deadline.
+	collect:
+	for {
+		select {
+		case sample, ok := <-results:
+			if !ok { break collect }
+			if ctx.Err() != nil { break collect }
+			if scope.group.guardAllows(sample.tag) && scope.group.history.LoadURLTestHistory(sample.tag) == nil {
+				scope.group.history.StoreURLTestHistory(sample.tag, &adapter.URLTestHistory{Time: time.Now(), Delay: sample.delay})
+			}
+		case <-ctx.Done():
+			break collect
+		}
+	}
+	if g.ctx.Err() != nil || scope.group.ctx.Err() != nil || g.closed.Load() || scope.group.closed.Load() {
+		return "", ErrLXNotRunning
+	}
+	// An automatic failover during probing is not permission to rotate again
+	// in a different tier. Leave its new selection untouched.
+	after := g.cycleRefreshScope(0)
+	if after.group != scope.group || after.current != scope.current {
+		return "", ErrLXNoAlternative
+	}
+	return g.cycleNode(0)
 }
