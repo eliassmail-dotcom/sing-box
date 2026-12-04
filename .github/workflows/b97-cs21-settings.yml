@@ -1,17 +1,17 @@
-name: YC B97 CS2.1 settings-first delivery
+name: YC B98 traffic profiles delivery
 on:
   push:
-    branches: [build/b97-cs21-settings]
+    branches: [build/b98-traffic-profiles]
     paths: ['.github/workflows/b97-cs21-settings.yml']
   workflow_dispatch:
 concurrency:
-  group: yc-b97-cs21-settings
+  group: yc-b98-traffic-profiles
   cancel-in-progress: true
 permissions:
   contents: read
   actions: read
 env:
-  APPLE_SHA: 50d80412094b1eb1d08c25af2ea34b2b206f92ea
+  APPLE_SHA: 3e4a42ca9f908d4a862acc07428b97a3ec68c06c
   CORE_FRAMEWORK_RUN: "47182047554"
   SYNC_SHA: 2f7fdbdcfb398e6ba1c77125c5ab9367b92e4026
   CORE_PREFLIGHT_RUN: "47146042216"
@@ -65,7 +65,7 @@ jobs:
         run: |
           set -euo pipefail
           if command -v swiftc >/dev/null; then
-            swiftc -frontend -parse Library/Network/LXProfileOverrides.swift Library/Database/Profile+Update.swift ApplicationLibrary/Views/Setting/ConfigStudioView.swift ApplicationLibrary/Views/Setting/SettingView.swift ApplicationLibrary/Views/Setting/LocalGeneratorView.swift SFUnitTests/LXProfileOverridesTests.swift
+            swiftc -frontend -parse Library/Network/LXProfileOverrides.swift Library/Database/Profile+Update.swift ApplicationLibrary/Views/Setting/ConfigStudioView.swift ApplicationLibrary/Views/Setting/SettingView.swift ApplicationLibrary/Views/Setting/LocalGeneratorView.swift SFUnitTests/LXProfileOverridesTests.swift ApplicationLibrary/Views/Setting/CS01SubscriptionView.swift
           fi
           python3 - <<'PY'
           from pathlib import Path
@@ -220,7 +220,7 @@ jobs:
                   assert blob==expected,(target,item['filename'],blob)
                   print(target, item['filename'], '1024x1024 opaque PNG verified')
           PY
-      - name: Download exact verified LX44 Libbox from this run
+      - name: Download exact verified LX47 Libbox from this run
         uses: actions/download-artifact@v4
         with:
           name: lx47-b97-ios-libbox
@@ -239,7 +239,7 @@ jobs:
           test -s ../apple/Libbox.xcframework/ios-arm64-simulator/Libbox.framework/Libbox
           mkdir -p ../apple/build
           zip -q -r ../apple/build/verified-ios-libbox.zip .
-      - name: Prepare b97 from the verified packaging recipe
+      - name: Prepare b98 from the verified packaging recipe
         working-directory: apple
         run: |
           set -euo pipefail
@@ -249,15 +249,15 @@ jobs:
           s=p.read_text()
           old='CURRENT_PROJECT_VERSION = 51;'
           assert s.count(old)>=10
-          p.write_text(s.replace(old,'CURRENT_PROJECT_VERSION = 97;'))
+          p.write_text(s.replace(old,'CURRENT_PROJECT_VERSION = 98;'))
           p=Path('scripts/build_b51_ios.sh')
           s=p.read_text()
           assert s.count('build=51')==1 and s.count('--build 51')==2
-          s=s.replace('build=51','build=97').replace('--build 51','--build 97')
-          s=s.replace('SFI-b51-LX37-','SFI-b97-1.14.7-LX47-').replace('b51-signing-tools.zip','b97-signing-tools.zip')
+          s=s.replace('build=51','build=98').replace('--build 51','--build 98')
+          s=s.replace('SFI-b51-LX37-','SFI-b98-1.14.7-LX47-').replace('b51-signing-tools.zip','b98-signing-tools.zip')
           s=s.replace("'VPNStartupWaitPolicyTests']", "'VPNStartupWaitPolicyTests', 'LocalGeneratorEngineTests', 'IOSOTAUpdateTests', 'TUNSettingsReuseTests', 'CS01CatalogTests', 'VPNFieldRegressionTests', 'CS011ArchitectureTests', 'XVEdgeSwipePolicyTests', 'VPNLifecycleStage2Tests', 'CS012FoundationTests']")
           assert s.count('coreVersion="LX.37"')==1
-          s=s.replace('coreVersion="LX.37"', 'coreVersion="1.14.7-lx.47-yc-b97", coreFrameworkRun=int(os.environ["CORE_FRAMEWORK_RUN"]), upstreamSyncCommit=os.environ["SYNC_SHA"], b54CoreCommit=os.environ["B54_CORE_SHA"], localGeneratorVersion="2.0.0+cs2", localGeneratorSource=os.environ["LOCAL_GENERATOR_SHA"]')
+          s=s.replace('coreVersion="LX.37"', 'coreVersion="1.14.7-lx.47-yc-b98", coreFrameworkRun=int(os.environ["CORE_FRAMEWORK_RUN"]), upstreamSyncCommit=os.environ["SYNC_SHA"], b54CoreCommit=os.environ["B54_CORE_SHA"], localGeneratorVersion="2.0.0+cs2", localGeneratorSource=os.environ["LOCAL_GENERATOR_SHA"]')
           # Reuse the proven recipe; split the native gates and packaging.
           summary = s.index('xcrun xcresulttool get test-results summary')
           archive = s.index('xcodebuild archive -quiet', summary)
@@ -291,17 +291,17 @@ jobs:
           xcodebuild build-for-testing -quiet -skipPackagePluginValidation \
             -clonedSourcePackagesDirPath "$PWD/build/SourcePackages" -disableAutomaticPackageResolution \
             -scheme SFI -configuration Debug -destination 'generic/platform=iOS Simulator' ARCHS=arm64 CODE_SIGN_IDENTITY=-
-      - name: Run all 262 native tests (two isolated hosts, one warm simulator)
+      - name: Run all 266 native tests (two isolated hosts, one warm simulator)
         working-directory: apple
         run: |
           set -euo pipefail
-          python3 -u scripts/run_release_ios_tests.py --expected-tests 262
+          python3 -u scripts/run_release_ios_tests.py --expected-tests 266
           bash scripts/verify_release_ios_tests.sh
       - name: Upload XCTest evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: b97-lx47-xctest
+          name: b98-lx47-xctest
           path: |
             apple/build/B51.xcresult
             apple/build/CI-*.xcresult
@@ -323,14 +323,14 @@ jobs:
           python3 - <<'PY'
           import zipfile, plistlib
           from pathlib import Path
-          for ipa in Path('build').glob('SFI-b97-*.ipa'):
+          for ipa in Path('build').glob('SFI-b98-*.ipa'):
               with zipfile.ZipFile(ipa) as z:
                   bundles = [p for p in z.namelist() if p.startswith('Payload/') and (p.endswith('.app/Info.plist') or p.endswith('.appex/Info.plist'))]
                   assert any(p.count('/')==2 and p.endswith('.app/Info.plist') for p in bundles), ipa
                   for p in bundles:
                       info = plistlib.loads(z.read(p))
-                      assert str(info.get('CFBundleVersion')) == '97', (ipa.name, p, info.get('CFBundleVersion'))
-                  print(ipa.name, 'all', len(bundles), 'app/extension build numbers verified: 97')
+                      assert str(info.get('CFBundleVersion')) == '98', (ipa.name, p, info.get('CFBundleVersion'))
+                  print(ipa.name, 'all', len(bundles), 'app/extension build numbers verified: 98')
                   found = []
                   for p in z.namelist():
                       if '/PlugIns/' not in p or not p.endswith('.appex/Info.plist'):
@@ -344,16 +344,16 @@ jobs:
                       found.append(executable)
                   assert len(found) == 1, (ipa, found)
                   print(ipa, found[0], 'First-Light marker linked')
-          assert len(list(Path('build').glob('SFI-b97-*.ipa'))) == 2
+          assert len(list(Path('build').glob('SFI-b98-*.ipa'))) == 2
           PY
       - name: Upload verified IPA
         uses: actions/upload-artifact@v4
         with:
-          name: b97-lx47-candidate
+          name: b98-lx47-candidate
           path: |
-            apple/build/SFI-b97-1.14.7-LX47-unsigned.ipa
-            apple/build/SFI-b97-1.14.7-LX47-portable.ipa
-            apple/build/b97-signing-tools.zip
+            apple/build/SFI-b98-1.14.7-LX47-unsigned.ipa
+            apple/build/SFI-b98-1.14.7-LX47-portable.ipa
+            apple/build/b98-signing-tools.zip
             apple/build/verified-ios-libbox.zip
             apple/build/SHA256SUMS
           if-no-files-found: error
@@ -370,18 +370,18 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: b97-lx47-candidate
+          name: b98-lx47-candidate
       - name: Publish verified candidate
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           sha256sum -c SHA256SUMS
-          gh release create "candidate-ios-b97-cs21-settings-run-$GITHUB_RUN_ID" \
-            SFI-b97-1.14.7-LX47-unsigned.ipa SFI-b97-1.14.7-LX47-portable.ipa \
-            b97-signing-tools.zip verified-ios-libbox.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --prerelease --title "SFI 1.14.9 b97 — CS2.1 profile settings + LX47" \
-            --notes "Apple $APPLE_SHA; CS2.1: selected-profile settings prefilled from last accepted JSON, route and DNS destinations, group membership and chain order, Tailscale detour; per-profile overrides, safe refresh rebase, transactional validation and rollback; original shared CS2 compiler unchanged. Advanced CS2 and existing LX settings preserved; Dashboard local profile refresh with pinned source and rollback; approved xv icon; Config Studio 2.0 including multi-source, routing, reusable conditions, groups, strategies, chains, DNS resources and templates; visible classification and pool rules, Основные catalog name, unchanged default graph and source-pool topology; named provider fallback variants where verified; compact source navigation opens the catalog directly; apply reviewed catalog policy to explicitly bound local profile, stable applied-input fingerprint, validation and transactional rollback, no network download and no automatic start when VPN is off; unique connection counts, expandable details, W/R/G/T and inherited/manual labels, filters, classification, archive and per-occurrence passports preserved; independent B77 baseline and native regressions. LX.47 + DNS reset generations, canceled Sniff Guard attempt guard, SPEC126 core $CORE_SOURCE_SHA / CI $CORE_FRAMEWORK_RUN; alpha.66 $LOCAL_GENERATOR_SHA; DNS protocol or port 53; TUN manual route fix and bounded log batches. B77 lifecycle, diagnostics, Tailscale and hot reload preserved. All functional tests preserved; screenshots removed; one warm simulator; durable verified Libbox cache. Physical-device validation remains separate."
+          gh release create "candidate-ios-b98-traffic-profiles-run-$GITHUB_RUN_ID" \
+            SFI-b98-1.14.7-LX47-unsigned.ipa SFI-b98-1.14.7-LX47-portable.ipa \
+            b98-signing-tools.zip verified-ios-libbox.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --title "SFI 1.14.9 b98 — Traffic profiles from accepted JSON + LX47" \
+            --notes "B98: native traffic profiles projected from accepted routing/DNS conditions, typed existing-value edits, nested logic and shared occurrences, conflict detection; source custom policy UI renamed. This does not yet implement full reverse hydration of every CS2 resource or structural rule creation. Apple $APPLE_SHA; CS2.1: selected-profile settings prefilled from last accepted JSON, route and DNS destinations, group membership and chain order, Tailscale detour; per-profile overrides, safe refresh rebase, transactional validation and rollback; original shared CS2 compiler unchanged. Advanced CS2 and existing LX settings preserved; Dashboard local profile refresh with pinned source and rollback; approved xv icon; Config Studio 2.0 including multi-source, routing, reusable conditions, groups, strategies, chains, DNS resources and templates; visible classification and pool rules, Основные catalog name, unchanged default graph and source-pool topology; named provider fallback variants where verified; compact source navigation opens the catalog directly; apply reviewed catalog policy to explicitly bound local profile, stable applied-input fingerprint, validation and transactional rollback, no network download and no automatic start when VPN is off; unique connection counts, expandable details, W/R/G/T and inherited/manual labels, filters, classification, archive and per-occurrence passports preserved; independent B77 baseline and native regressions. LX.47 + DNS reset generations, canceled Sniff Guard attempt guard, SPEC126 core $CORE_SOURCE_SHA / CI $CORE_FRAMEWORK_RUN; alpha.66 $LOCAL_GENERATOR_SHA; DNS protocol or port 53; TUN manual route fix and bounded log batches. B77 lifecycle, diagnostics, Tailscale and hot reload preserved. All functional tests preserved; screenshots removed; one warm simulator; durable verified Libbox cache. Physical-device validation remains separate."
       - name: Request the enrolled personal OTA build
         env:
           GH_TOKEN: ${{ secrets.OTA_DISPATCH_TOKEN }}
@@ -391,7 +391,7 @@ jobs:
             echo "::notice::Private signing is the authoritative delivery gate. Exact personal OTA request must be committed to private delivery/ota-request.json; no delivery success is claimed here."
             exit 0
           fi
-          tag="candidate-ios-b97-cs21-settings-run-$GITHUB_RUN_ID"
+          tag="candidate-ios-b98-traffic-profiles-run-$GITHUB_RUN_ID"
           if ! jq -n --arg tag "$tag" '{ref:"main",inputs:{release_tag:$tag,recipient:"ios-sign-personal",publish_ota:true}}' |
             gh api --method POST repos/eliassmail-dotcom/yfvlconf/actions/workflows/ios-zsign-delivery.yml/dispatches --input - >/dev/null; then
             echo "::warning::Private OTA dispatch failed; submit exact private OTA request. Candidate release is not delivered."
