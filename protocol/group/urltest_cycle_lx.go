@@ -56,6 +56,10 @@ func (s *URLTest) CycleNode() (string, error) {
 }
 
 func (g *URLTestGroup) cycleNode(depth int) (string, error) {
+	return g.cycleNodeFrom(depth, nil)
+}
+
+func (g *URLTestGroup) cycleNodeFrom(depth int, refresh *lxCycleRefreshScope) (string, error) {
 	if depth >= lxCycleMaxDepth {
 		return "", errors.New("URLTest nesting exceeds safety limit")
 	}
@@ -87,8 +91,18 @@ func (g *URLTestGroup) cycleNode(depth int) (string, error) {
 			return "", ErrLXNotRunning
 		}
 		if len(g.priorityOutbounds) == 0 || !nested.group.hold {
-			return nested.group.cycleNode(depth + 1)
+			return nested.group.cycleNodeFrom(depth+1, refresh)
 		}
+	}
+
+	if refresh != nil {
+		if refresh.group != g || tcp != refresh.cached || (current != nil && g.priorityTier(current.Tag()) != refresh.tier) {
+			return "", ErrLXNoAlternative
+		}
+		// Fresh evidence may make the alternative rank first without changing
+		// the cached selection. Rotate relative to the pre-probe route, not
+		// the newly ranked alternative (which would rotate back).
+		current = refresh.node
 	}
 
 	var currentRealTag string
@@ -150,7 +164,12 @@ func (g *URLTestGroup) cycleNode(depth int) (string, error) {
 		return "", ErrLXNoAlternative
 	}
 
-	g.setSelectedTCPLx(next.node)
+	if refresh != nil {
+		previous, applied := g.updateSelectedLx(N.NetworkTCP, refresh.cached, next.node, true)
+		if !applied && previous != next.node { return "", ErrLXNoAlternative }
+	} else {
+		g.setSelectedTCPLx(next.node)
+	}
 	g.noteSelectionChange(N.NetworkTCP)
 	// Keep UDP aligned when the new node supports it. Do not discard a working
 	// UDP route in a mixed TCP-only/UDP-capable group.
@@ -179,6 +198,9 @@ type lxCycleProbe func(context.Context, []string, adapter.Outbound) (uint16, err
 type lxCycleRefreshScope struct {
 	group *URLTestGroup
 	current string
+	node adapter.Outbound
+	cached adapter.Outbound
+	tier int
 	links []string
 	nodes []adapter.Outbound
 }
@@ -192,7 +214,8 @@ func (g *URLTestGroup) cycleRefreshScope(depth int) lxCycleRefreshScope {
 		g.updateAccess.Unlock()
 		return lxCycleRefreshScope{}
 	}
-	current, _ := g.selectedLx()
+	cached, _ := g.selectedLx()
+	current := cached
 	if len(g.priorityOutbounds) > 0 {
 		current, _ = g.selectPriority(N.NetworkTCP)
 	} else if current == nil {
@@ -204,12 +227,13 @@ func (g *URLTestGroup) cycleRefreshScope(depth int) lxCycleRefreshScope {
 		return nested.group.cycleRefreshScope(depth+1)
 	}
 	defer g.updateAccess.Unlock()
-	scope := lxCycleRefreshScope{group: g, links: append([]string(nil), g.probeLinks()...)}
+	scope := lxCycleRefreshScope{group: g, cached: cached, node: current, links: append([]string(nil), g.probeLinks()...)}
 	tier := 2
 	if current != nil {
 		scope.current = RealTag(current, N.NetworkTCP)
 		tier = g.priorityTier(current.Tag())
 	}
+	scope.tier = tier
 	seen := map[string]bool{}
 	for _, node := range g.outbounds {
 		if !supportsNetwork(node, N.NetworkTCP) || (len(g.priorityOutbounds) > 0 && g.priorityTier(node.Tag()) != tier) {
@@ -251,7 +275,7 @@ func (g *URLTestGroup) cycleNodeWithRefresh(probe lxCycleProbe) (string, error) 
 		return tag, err
 	}
 	scope := g.cycleRefreshScope(0)
-	if scope.group == nil || len(scope.nodes) == 0 || scope.group.ctx == nil {
+	if scope.group == nil || len(scope.nodes) == 0 || scope.group.ctx == nil || g.ctx == nil {
 		return "", err
 	}
 	// Join no destructive manual run: these are positive-evidence-only probes.
@@ -303,11 +327,7 @@ func (g *URLTestGroup) cycleNodeWithRefresh(probe lxCycleProbe) (string, error) 
 	if g.ctx.Err() != nil || scope.group.ctx.Err() != nil || g.closed.Load() || scope.group.closed.Load() {
 		return "", ErrLXNotRunning
 	}
-	// An automatic failover during probing is not permission to rotate again
-	// in a different tier. Leave its new selection untouched.
-	after := g.cycleRefreshScope(0)
-	if after.group != scope.group || after.current != scope.current {
-		return "", ErrLXNoAlternative
-	}
-	return g.cycleNode(0)
+	// Recheck the cached selection and tier under the selection lock.
+	// Never overwrite a concurrent automatic failover.
+	return g.cycleNodeFrom(0, &scope)
 }
