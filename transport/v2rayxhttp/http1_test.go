@@ -129,6 +129,13 @@ func TestHTTP1PacketUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
+	// Establish the independent Connection: close GET before measuring upload
+	// reuse. Otherwise its asynchronous RoundTrip can borrow the first idle
+	// upload socket and close it, making the POST-only assertion timing-dependent.
+	buffer := make([]byte, 4)
+	if _, err := io.ReadFull(conn, buffer); err != nil || string(buffer) != "down" {
+		t.Fatalf("read = %q, %v", buffer, err)
+	}
 	// lx: SPEC 141 — writes are batched; wait for each POST to land before the
 	// next write so the test sees three of them.
 	for i := range 3 {
@@ -136,10 +143,6 @@ func TestHTTP1PacketUp(t *testing.T) {
 			t.Fatal(err)
 		}
 		server.waitPosts(t, i+1)
-	}
-	buffer := make([]byte, 4)
-	if _, err := io.ReadFull(conn, buffer); err != nil || string(buffer) != "down" {
-		t.Fatalf("read = %q, %v", buffer, err)
 	}
 	seen := server.waitRequests(t, 4)
 	var posts []http1Seen
