@@ -116,7 +116,7 @@ jobs:
     needs: [verify-core, libbox]
     env:
       CORE_SOURCE_SHA: ${{ needs.verify-core.outputs.core_sha }}
-    runs-on: macos-latest
+    runs-on: xcode-27
     timeout-minutes: 85
     steps:
       - name: Require exact compatible ARM64 Xcode and iOS SDK
