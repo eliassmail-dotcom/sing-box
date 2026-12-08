@@ -59,7 +59,18 @@ func (g *URLTestGroup) cycleNode(depth int) (string, error) {
 	return g.cycleNodeFrom(depth, nil)
 }
 
+// Ordered failover children (and legacy hold children) represent one
+// logical candidate. Numeric-tolerance nested pools represent tiers.
+func lxCycleLogicalChild(node adapter.Outbound) (*URLTest, bool) {
+	child, ok := node.(*URLTest)
+	return child, ok && child.group != nil && (child.ordered || child.group.hold)
+}
+
 func (g *URLTestGroup) cycleNodeFrom(depth int, refresh *lxCycleRefreshScope) (string, error) {
+	return g.cycleNodeFromMode(depth, refresh, false)
+}
+
+func (g *URLTestGroup) cycleNodeFromMode(depth int, refresh *lxCycleRefreshScope, allowWithin bool) (string, error) {
 	if depth >= lxCycleMaxDepth {
 		return "", errors.New("URLTest nesting exceeds safety limit")
 	}
@@ -90,8 +101,8 @@ func (g *URLTestGroup) cycleNodeFrom(depth int, refresh *lxCycleRefreshScope) (s
 		if nested.group == nil {
 			return "", ErrLXNotRunning
 		}
-		if len(g.priorityOutbounds) == 0 || !nested.group.hold {
-			return nested.group.cycleNodeFrom(depth+1, refresh)
+		if _, logical := lxCycleLogicalChild(nested); !logical {
+			return nested.group.cycleNodeFromMode(depth+1, refresh, allowWithin)
 		}
 	}
 
@@ -152,15 +163,43 @@ func (g *URLTestGroup) cycleNodeFrom(depth int, refresh *lxCycleRefreshScope) (s
 		}
 		return a.realTag < b.realTag
 	})
+	// Track successful manual selections by the parent's actual outbound tag,
+	// not by the effective leaf or a mutable latency ranking. A provider
+	// fallback can change its leaf without consuming another logical choice.
+	currentKey := ""
+	if current != nil { currentKey = current.Tag() }
+	eligible := make(map[string]bool, len(candidates))
+	for _, candidate := range candidates { eligible[candidate.node.Tag()] = true }
+	for key := range g.cycleVisited { if !eligible[key] { delete(g.cycleVisited,key) } }
+	if g.cycleVisited == nil { g.cycleVisited = make(map[string]bool) }
+	if currentKey != "" { g.cycleVisited[currentKey] = true }
 	currentIndex := -1
 	for i, candidate := range candidates {
-		if candidate.realTag == currentRealTag {
-			currentIndex = i
-			break
-		}
+		if candidate.node.Tag() == currentKey { currentIndex = i; break }
 	}
-	next := candidates[(currentIndex+1)%len(candidates)]
-	if next.realTag == currentRealTag {
+	choose := func() (lxCycleCandidate, bool) {
+		for offset := 1; offset <= len(candidates); offset++ {
+			item := candidates[(currentIndex+offset)%len(candidates)]
+			if item.node.Tag() != currentKey && item.realTag != currentRealTag && !g.cycleVisited[item.node.Tag()] {
+				return item, true
+			}
+		}
+		return lxCycleCandidate{}, false
+	}
+	next, ok := choose()
+	if !ok {
+		g.cycleVisited = make(map[string]bool)
+		if currentKey != "" { g.cycleVisited[currentKey] = true }
+		next, ok = choose()
+	}
+	if !ok {
+		// Only after the outer group's bounded refresh has run (or had
+		// nothing to probe), try a cached healthy sibling inside this group.
+		// Never traverse a tier or promote an unrelated white/chain mode.
+		if child, logical := lxCycleLogicalChild(current); allowWithin && logical &&
+			refresh != nil && RealTag(current,N.NetworkTCP) == refresh.current {
+			return child.group.cycleNodeFromMode(depth+1,nil,false)
+		}
 		return "", ErrLXNoAlternative
 	}
 
@@ -170,6 +209,7 @@ func (g *URLTestGroup) cycleNodeFrom(depth int, refresh *lxCycleRefreshScope) (s
 	} else {
 		g.setSelectedTCPLx(next.node)
 	}
+	g.cycleVisited[next.node.Tag()] = true
 	g.noteSelectionChange(N.NetworkTCP)
 	// Keep UDP aligned when the new node supports it. Do not discard a working
 	// UDP route in a mixed TCP-only/UDP-capable group.
@@ -222,7 +262,7 @@ func (g *URLTestGroup) cycleRefreshScope(depth int) lxCycleRefreshScope {
 		current, _ = g.Select(N.NetworkTCP)
 	}
 	if nested, ok := current.(*URLTest); ok && nested.group != nil &&
-		(len(g.priorityOutbounds) == 0 || !nested.group.hold) {
+		!(nested.ordered || nested.group.hold) {
 		g.updateAccess.Unlock()
 		return nested.group.cycleRefreshScope(depth+1)
 	}
@@ -275,9 +315,10 @@ func (g *URLTestGroup) cycleNodeWithRefresh(probe lxCycleProbe) (string, error) 
 		return tag, err
 	}
 	scope := g.cycleRefreshScope(0)
-	if scope.group == nil || len(scope.nodes) == 0 || scope.group.ctx == nil || g.ctx == nil {
+	if scope.group == nil || scope.group.ctx == nil || g.ctx == nil {
 		return "", err
 	}
+	if len(scope.nodes) == 0 { return g.cycleNodeFromMode(0, &scope, true) }
 	// Join no destructive manual run: these are positive-evidence-only probes.
 	// An independent scheduled check still owns its normal history semantics.
 	ctx, cancel := context.WithTimeout(scope.group.ctx, lxCycleRefreshTimeout)
@@ -329,5 +370,5 @@ func (g *URLTestGroup) cycleNodeWithRefresh(probe lxCycleProbe) (string, error) 
 	}
 	// Recheck the cached selection and tier under the selection lock.
 	// Never overwrite a concurrent automatic failover.
-	return g.cycleNodeFrom(0, &scope)
+	return g.cycleNodeFromMode(0, &scope, true)
 }
