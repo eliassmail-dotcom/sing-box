@@ -375,9 +375,11 @@ func lxdDaemonOptions(cmd *cobra.Command) (lxd.Options, error) {
 		// Unlike the log settings below, this is not gated on `installed`: the
 		// client directory serves a dev run too, and an absent list just means
 		// the platform defaults.
-		DHCPLeaseFiles: fileConfig.DHCPLeaseFiles,
-		Commands:       fileConfig.Commands,
-		Hooks:          fileConfig.Hooks,
+		DHCPLeaseFiles:              fileConfig.DHCPLeaseFiles,
+		Commands:                    fileConfig.Commands,
+		Hooks:                       fileConfig.Hooks,
+		TailscaleStateRetentionDays: fileConfig.TailscaleStateRetentionDays,
+		TaildropRetentionDays:       fileConfig.TaildropRetentionDays,
 	}
 	// The rotated log file exists only for an installed daemon (daemon.json
 	// present): a fileless dev run keeps its terminal, and Run additionally
