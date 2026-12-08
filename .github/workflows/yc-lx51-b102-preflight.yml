@@ -33,12 +33,17 @@ jobs:
           git fetch --no-tags https://github.com/Leadaxe/sing-box-lx.git "$LX_TARGET"
           test "$(git rev-parse FETCH_HEAD^{commit})" = "$LX_TARGET"
           git merge-base --is-ancestor "$LX_BASE" "$LX_TARGET"
-          git diff --binary --full-index "$LX_BASE" "$LX_TARGET" -- . ':(exclude).github/workflows/**' ':(exclude)clients/**' > "$RUNNER_TEMP/lx51.patch"
+          git diff --binary --full-index "$LX_BASE" "$LX_TARGET" -- . ':(exclude).github/workflows/**' ':(exclude)clients/**' ':(exclude)SPECS/**' ':(exclude)docs/**' ':(exclude)docs-lx/**' ':(exclude)README*' > "$RUNNER_TEMP/lx51.patch"
           test -s "$RUNNER_TEMP/lx51.patch"
       - name: Three-way integration preserving YC source and CI
         run: |
           set -euo pipefail
-          git apply --3way --index "$RUNNER_TEMP/lx51.patch" || { git status --short; git diff --cc; exit 1; }
+          if ! git apply --3way --index "$RUNNER_TEMP/lx51.patch"; then
+            git status --short
+            git diff --cc -- protocol/group/
+            git ls-files -u
+            exit 1
+          fi
           test -z "$(git ls-files -u)"
           test "$(git ls-files -s submodules/sing-tun | awk '{print $2}')" = "$(git ls-tree "$LX_TARGET" submodules/sing-tun | awk '{print $3}')"
           grep -q '^replace github.com/sagernet/sing-mux => ./third_party/sing-mux' go.mod
