@@ -62,6 +62,93 @@ jobs:
           PY
             git add "$sums"
           done
+          # YC: serialize EDNS growth and pool reset. A parallel query must
+          # not see the increased size and dispatch while Reset is pending.
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('dns/transport/udp.go')
+          s=p.read_text()
+          old='\t"sync/atomic"'
+          assert s.count(old)==1
+          s=s.replace(old,'\t"sync"\n'+old)
+          old='\tudpSize    atomic.Int32'
+          assert s.count(old)==1
+          s=s.replace(old,old+'\n\tudpSizeAccess sync.Mutex')
+          start=s.index('func (t *UDPTransport) updateUDPSize(')
+          end=s.index('\nfunc (t *UDPTransport) writeQuery(', start)
+          old=s[start:end]
+          assert 'CompareAndSwap(current, udpSize)' in old and 't.Reset()' in old
+          s=s[:start]+'''func (t *UDPTransport) updateUDPSize(message *mDNS.Msg) {
+              // Serialize the entire resize, including Reset, even for callers
+              // that see the new size or do not supply EDNS0. Otherwise a
+              // parallel first query can acquire the pool we are about to close.
+              t.udpSizeAccess.Lock()
+              defer t.udpSizeAccess.Unlock()
+              edns0Opt := message.IsEdns0()
+              if edns0Opt == nil {
+                  return
+              }
+              udpSize := int32(edns0Opt.UDPSize())
+              if udpSize > t.udpSize.Load() {
+                  t.udpSize.Store(udpSize)
+                  t.Reset()
+              }
+          }
+          '''+s[end:]
+          p.write_text(s)
+          p=Path('dns/transport/udp_size_yc_test.go')
+          assert not p.exists()
+          p.write_text('''package transport
+
+          import (
+              "testing"
+              "time"
+              mDNS "github.com/miekg/dns"
+          )
+
+          // Hold the pool lock to make the CAS-before-Reset window deterministic.
+          // A second query with the same EDNS size must wait for the reset.
+          func TestYCUDPSizeUpdateWaitsForReset(t *testing.T) {
+              server := lxServeUDPDNS(t, 0, 0)
+              transport := lxNewUDPTransport(t, server)
+              pool := transport.multiplexer.connection
+              pool.access.Lock()
+              locked := true
+              defer func() { if locked { pool.access.Unlock() } }()
+              first, second := make(chan struct{}), make(chan struct{})
+              go func() {
+                  transport.updateUDPSize(lxQuery("example.com.", mDNS.TypeA, 4096))
+                  close(first)
+              }()
+              deadline := time.Now().Add(2 * time.Second)
+              for transport.udpSize.Load() != 4096 && time.Now().Before(deadline) {
+                  time.Sleep(time.Millisecond)
+              }
+              if transport.udpSize.Load() != 4096 { t.Fatal("resize never reached pool reset") }
+              go func() {
+                  transport.updateUDPSize(lxQuery("example.com.", mDNS.TypeAAAA, 4096))
+                  close(second)
+              }()
+              select {
+              case <-second: t.Fatal("second query escaped before pool reset")
+              case <-time.After(30*time.Millisecond):
+              }
+              pool.access.Unlock()
+              locked = false
+              for _, done := range []chan struct{}{first,second} {
+                  select {
+                  case <-done:
+                  case <-time.After(2*time.Second): t.Fatal("resize did not finish")
+                  }
+              }
+              if a, aaaa := lxExchangePair(transport, 5*time.Second, 4096, true); a != nil || aaaa != nil {
+                  t.Fatalf("after resize: A=%v AAAA=%v",a,aaaa)
+              }
+          }
+          ''')
+          PY
+          gofmt -w dns/transport/udp.go dns/transport/udp_size_yc_test.go
+          git add dns/transport/udp.go dns/transport/udp_size_yc_test.go
           test -z "$(git ls-files -u)"
           test "$(git ls-files -s submodules/sing-tun | awk '{print $2}')" = "$(git ls-tree "$LX_TARGET" submodules/sing-tun | awk '{print $3}')"
           grep -q '^replace github.com/sagernet/sing-mux => ./third_party/sing-mux' go.mod
@@ -87,6 +174,57 @@ jobs:
       - name: Compile and run regression tests
         run: |
           set -euo pipefail
+          go test -race -count=20 -timeout=5m -ldflags '-checklinkname=0' -tags "$LX_TAGS" ./dns/transport/ -run '^(TestYCUDPSizeUpdateWaitsForReset|TestLxUDPFirstPairLargeEDNS0)
+          go build -ldflags '-checklinkname=0' -tags "$LX_TAGS" ./...
+          go test -race -count=1 -timeout=12m -ldflags '-checklinkname=0' -tags "$LX_TAGS" ./adapter/outbound/ ./common/lxsniffguard/ ./common/dialer/ ./common/urltest/ ./common/tls/... ./common/sniff/... ./experimental/clashapi/... ./protocol/tailscale/... ./common/badtls/... ./common/ktls/... ./option/ ./route/... ./protocol/group/... ./protocol/vless/ ./protocol/chain/... ./transport/v2rayxhttp/... ./common/finalmask/... ./experimental/libbox/... ./service/oomkiller/... ./common/lxtrace/... ./common/srs/... ./common/stun/... ./dns/... ./daemon/ ./protocol/http/... ./protocol/mixed/... ./protocol/socks/... ./protocol/tun/... ./lxd/... ./common/lxhandshake/...
+          go test -count=1 -timeout=8m -ldflags '-checklinkname=0' -tags "$LX_TAGS" ./protocol/vless/encryption/
+          go test -count=1 -timeout=8m -ldflags '-checklinkname=0' -tags "$LX_TAGS,with_lx_impair" ./protocol/impair/...
+          go test -race -count=2 -timeout=10m -ldflags '-checklinkname=0' -tags "$LX_TAGS" -run 'Test(PriorityFallback|Failover|LXAdaptive|LXMinimumHold|LXPriorityRecovery|LXCycle|B100CycleRefresh|B101Cycle|B54Priority|B50RRMulti|RRHeal)' ./protocol/group/
+          git diff --exit-code
+      - name: Export verified source delta
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          git diff --binary --full-index "$GITHUB_SHA" HEAD -- . > evidence/yc-b102-security-verified.patch
+          git rev-parse HEAD^{tree} > evidence/tree.txt
+          git rev-parse HEAD > evidence/commit.txt
+          (cd evidence && sha256sum yc-b102-security-verified.patch tree.txt commit.txt > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yc-b102-security-verified-source
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 7
+  materialize:
+    needs: integrate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: yc-b102-security-verified-source
+          path: evidence
+      - name: Materialize tested source on isolated prepared ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          (cd evidence && sha256sum -c SHA256SUMS)
+          git apply --index evidence/yc-b102-security-verified.patch
+          test "$(git write-tree)" = "$(cat evidence/tree.txt)"
+          git -c user.name=ci -c user.email=ci@localhost commit -m 'Integrate verified B102 security foundation onto YC B101'
+          ref="prepared/yc-b102-security-run-$GITHUB_RUN_ID"
+          basic="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$basic"
+          git -c http.extraheader="AUTHORIZATION: basic $basic" push origin "HEAD:refs/heads/$ref"
+          printf '%s %s\n' "$ref" "$(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+
           go test -race -count=1 -timeout=3m github.com/sagernet/sing-mux -run TestYCSessionStreamLimit
           go build -ldflags '-checklinkname=0' -tags "$LX_TAGS" ./...
           go test -race -count=1 -timeout=12m -ldflags '-checklinkname=0' -tags "$LX_TAGS" ./adapter/outbound/ ./common/lxsniffguard/ ./common/dialer/ ./common/urltest/ ./common/tls/... ./common/sniff/... ./experimental/clashapi/... ./protocol/tailscale/... ./common/badtls/... ./common/ktls/... ./option/ ./route/... ./protocol/group/... ./protocol/vless/ ./protocol/chain/... ./transport/v2rayxhttp/... ./common/finalmask/... ./experimental/libbox/... ./service/oomkiller/... ./common/lxtrace/... ./common/srs/... ./common/stun/... ./dns/... ./daemon/ ./protocol/http/... ./protocol/mixed/... ./protocol/socks/... ./protocol/tun/... ./lxd/... ./common/lxhandshake/...
