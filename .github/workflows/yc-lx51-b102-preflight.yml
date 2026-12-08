@@ -1,0 +1,116 @@
+name: YC B102 pinned LX51 integration preflight
+on:
+  push:
+    branches: [integration/yc-lx51-b102]
+    paths: ['.github/workflows/yc-lx51-b102-preflight.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  integrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      LX_BASE: 2f7fdbdcfb398e6ba1c77125c5ab9367b92e4026
+      LX_TARGET: 2c44f48f4f519489526f0c5d77923b28ffeff44a
+      YC_BASE: 2bc1cf07c5ae32d4f95898e096da1eb51e3e8a17
+      GOTOOLCHAIN: local
+      GOFLAGS: -mod=readonly
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Fetch and verify exact upstream delta
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$YC_BASE" HEAD
+          git fetch --no-tags https://github.com/Leadaxe/sing-box-lx.git "$LX_TARGET"
+          test "$(git rev-parse FETCH_HEAD^{commit})" = "$LX_TARGET"
+          git merge-base --is-ancestor "$LX_BASE" "$LX_TARGET"
+          git diff --binary --full-index "$LX_BASE" "$LX_TARGET" -- . ':(exclude).github/workflows/**' ':(exclude)clients/**' > "$RUNNER_TEMP/lx51.patch"
+          test -s "$RUNNER_TEMP/lx51.patch"
+      - name: Three-way integration preserving YC source and CI
+        run: |
+          set -euo pipefail
+          git apply --3way --index "$RUNNER_TEMP/lx51.patch" || { git status --short; git diff --cc; exit 1; }
+          test -z "$(git ls-files -u)"
+          test "$(git ls-files -s submodules/sing-tun | awk '{print $2}')" = "$(git ls-tree "$LX_TARGET" submodules/sing-tun | awk '{print $3}')"
+          grep -q '^replace github.com/sagernet/sing-mux => ./third_party/sing-mux' go.mod
+          for module in sing-tun wireguard-go utls gvisor; do
+            test "$(git ls-files -s submodules/$module | awk '{print $2}')" = "$(git ls-tree "$LX_TARGET" submodules/$module | awk '{print $3}')"
+          done
+          grep -q 'maxSniffPacketBuffers' route/route.go
+          grep -q 'filepath.IsLocal' experimental/clashapi/server_resources.go
+          test -f dns/transport/udp_retransmit_lx.go
+          test -f protocol/tailscale/start_failure_lx.go
+          grep -q 'TestB101CycleOrderedChildBeforeWithinGroup' protocol/group/urltest_cycle_lx_test.go
+          grep -q 'TestB101CycleHistorySurvivesLatencyReorder' protocol/group/urltest_cycle_lx_test.go
+          git diff --cached --check
+          git diff --cached --stat
+          git -c user.name=ci -c user.email=ci@localhost commit -m 'Integrate pinned LX51 pinned upstream delta onto YC B101 rotation and stability'
+          git submodule update --init --recursive submodules/utls submodules/wireguard-go submodules/sing-tun submodules/gvisor
+          test "$(cat go.version)" = go1.26.11
+          tags="$(make -f Makefile.lx -s lx-print-tags)"
+          echo "LX_TAGS=$tags" >> "$GITHUB_ENV"
+          for tag in with_utls with_lx_chain with_xhttp with_clash_api with_openconnect with_tailscale; do
+            echo "$tags" | tr ',' '\n' | grep -Fx "$tag"
+          done
+      - name: Compile and run regression tests
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -timeout=3m github.com/sagernet/sing-mux -run TestYCSessionStreamLimit
+          go build -ldflags '-checklinkname=0' -tags "$LX_TAGS" ./...
+          go test -race -count=1 -timeout=12m -ldflags '-checklinkname=0' -tags "$LX_TAGS" ./adapter/outbound/ ./common/lxsniffguard/ ./common/dialer/ ./common/urltest/ ./common/tls/... ./common/sniff/... ./experimental/clashapi/... ./protocol/tailscale/... ./common/badtls/... ./common/ktls/... ./option/ ./route/... ./protocol/group/... ./protocol/vless/ ./protocol/chain/... ./transport/v2rayxhttp/... ./common/finalmask/... ./experimental/libbox/... ./service/oomkiller/... ./common/lxtrace/... ./common/srs/... ./common/stun/... ./dns/... ./daemon/ ./protocol/http/... ./protocol/mixed/... ./protocol/socks/... ./protocol/tun/... ./lxd/... ./common/lxhandshake/...
+          go test -count=1 -timeout=8m -ldflags '-checklinkname=0' -tags "$LX_TAGS" ./protocol/vless/encryption/
+          go test -count=1 -timeout=8m -ldflags '-checklinkname=0' -tags "$LX_TAGS,with_lx_impair" ./protocol/impair/...
+          go test -race -count=2 -timeout=10m -ldflags '-checklinkname=0' -tags "$LX_TAGS" -run 'Test(PriorityFallback|Failover|LXAdaptive|LXMinimumHold|LXPriorityRecovery|LXCycle|B100CycleRefresh|B101Cycle|B54Priority|B50RRMulti|RRHeal)' ./protocol/group/
+          git diff --exit-code
+      - name: Export verified source delta
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          git diff --binary --full-index "$GITHUB_SHA" HEAD -- . > evidence/yc-lx51-verified.patch
+          git rev-parse HEAD^{tree} > evidence/tree.txt
+          git rev-parse HEAD > evidence/commit.txt
+          (cd evidence && sha256sum yc-lx51-verified.patch tree.txt commit.txt > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yc-lx51-verified-source
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 7
+  materialize:
+    needs: integrate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: yc-lx51-verified-source
+          path: evidence
+      - name: Materialize tested source on isolated prepared ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          (cd evidence && sha256sum -c SHA256SUMS)
+          git apply --index evidence/yc-lx51-verified.patch
+          test "$(git write-tree)" = "$(cat evidence/tree.txt)"
+          git -c user.name=ci -c user.email=ci@localhost commit -m 'Integrate verified LX51 delta onto YC B101'
+          ref="prepared/yc-lx51-b102-run-$GITHUB_RUN_ID"
+          basic="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$basic"
+          git -c http.extraheader="AUTHORIZATION: basic $basic" push origin "HEAD:refs/heads/$ref"
+          printf '%s %s\n' "$ref" "$(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
