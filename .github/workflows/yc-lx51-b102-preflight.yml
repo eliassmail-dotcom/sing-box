@@ -1,4 +1,4 @@
-name: YC B102 pinned LX51 integration preflight
+name: YC B102 security foundation preflight
 on:
   push:
     branches: [integration/yc-lx51-b102]
@@ -33,17 +33,35 @@ jobs:
           git fetch --no-tags https://github.com/Leadaxe/sing-box-lx.git "$LX_TARGET"
           test "$(git rev-parse FETCH_HEAD^{commit})" = "$LX_TARGET"
           git merge-base --is-ancestor "$LX_BASE" "$LX_TARGET"
-          git diff --binary --full-index "$LX_BASE" "$LX_TARGET" -- . ':(exclude).github/workflows/**' ':(exclude)clients/**' ':(exclude)SPECS/**' ':(exclude)docs/**' ':(exclude)docs-lx/**' ':(exclude)README*' > "$RUNNER_TEMP/lx51.patch"
+          git diff --binary --full-index "$LX_BASE" "$LX_TARGET" -- . ':(exclude).github/workflows/**' ':(exclude)clients/**' ':(exclude)SPECS/**' ':(exclude)docs/**' ':(exclude)docs-lx/**' ':(exclude)README*' ':(exclude)protocol/group/**' ':(exclude)daemon/started_service*' ':(exclude)daemon/group_status_lx.go' ':(exclude)experimental/libbox/command_client_command_lx.go' ':(exclude)experimental/libbox/command_types.go' ':(exclude)cmd/sing-box/cmd_api_group_show*' ':(exclude)lx-test/conntest/**' ':(exclude)route/conntest_lx.go' ':(exclude)go.sum' ':(exclude)test/go.sum' > "$RUNNER_TEMP/lx51.patch"
           test -s "$RUNNER_TEMP/lx51.patch"
       - name: Three-way integration preserving YC source and CI
         run: |
           set -euo pipefail
-          if ! git apply --3way --index "$RUNNER_TEMP/lx51.patch"; then
-            git status --short
-            git diff --cc -- protocol/group/
-            git ls-files -u
-            exit 1
-          fi
+          git apply --3way --index "$RUNNER_TEMP/lx51.patch" || { git status --short; git diff --cc; exit 1; }
+          # SPEC 175 changes only the comment on the existing endpointState
+          # field in the RPC schema. Keep the existing compatible group API
+          # until the independent SPEC 168 integration gate is complete.
+          # Combine verified checksum entries; never resolve conflicting hashes silently.
+          for sums in go.sum test/go.sum; do
+            git show "$LX_TARGET:$sums" > "$RUNNER_TEMP/upstream.sum"
+            python3 - "$sums" "$RUNNER_TEMP/upstream.sum" <<'PY'
+          import sys
+          from pathlib import Path
+          out = Path(sys.argv[1])
+          values = {}
+          for file in (out, Path(sys.argv[2])):
+              for line in file.read_text().splitlines():
+                  if not line.strip():
+                      continue
+                  module, version, checksum = line.split()
+                  key = (module, version)
+                  assert key not in values or values[key] == checksum, key
+                  values[key] = checksum
+          out.write_text(''.join(f'{m} {v} {h}\n' for (m,v),h in sorted(values.items())))
+          PY
+            git add "$sums"
+          done
           test -z "$(git ls-files -u)"
           test "$(git ls-files -s submodules/sing-tun | awk '{print $2}')" = "$(git ls-tree "$LX_TARGET" submodules/sing-tun | awk '{print $3}')"
           grep -q '^replace github.com/sagernet/sing-mux => ./third_party/sing-mux' go.mod
@@ -58,7 +76,7 @@ jobs:
           grep -q 'TestB101CycleHistorySurvivesLatencyReorder' protocol/group/urltest_cycle_lx_test.go
           git diff --cached --check
           git diff --cached --stat
-          git -c user.name=ci -c user.email=ci@localhost commit -m 'Integrate pinned LX51 pinned upstream delta onto YC B101 rotation and stability'
+          git -c user.name=ci -c user.email=ci@localhost commit -m 'Integrate pinned B102 security foundation preserving B101 URLTest'
           git submodule update --init --recursive submodules/utls submodules/wireguard-go submodules/sing-tun submodules/gvisor
           test "$(cat go.version)" = go1.26.11
           tags="$(make -f Makefile.lx -s lx-print-tags)"
@@ -80,13 +98,13 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p evidence
-          git diff --binary --full-index "$GITHUB_SHA" HEAD -- . > evidence/yc-lx51-verified.patch
+          git diff --binary --full-index "$GITHUB_SHA" HEAD -- . > evidence/yc-b102-security-verified.patch
           git rev-parse HEAD^{tree} > evidence/tree.txt
           git rev-parse HEAD > evidence/commit.txt
-          (cd evidence && sha256sum yc-lx51-verified.patch tree.txt commit.txt > SHA256SUMS)
+          (cd evidence && sha256sum yc-b102-security-verified.patch tree.txt commit.txt > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: yc-lx51-verified-source
+          name: yc-b102-security-verified-source
           path: evidence/
           if-no-files-found: error
           retention-days: 7
@@ -103,7 +121,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: yc-lx51-verified-source
+          name: yc-b102-security-verified-source
           path: evidence
       - name: Materialize tested source on isolated prepared ref
         env:
@@ -111,10 +129,10 @@ jobs:
         run: |
           set -euo pipefail
           (cd evidence && sha256sum -c SHA256SUMS)
-          git apply --index evidence/yc-lx51-verified.patch
+          git apply --index evidence/yc-b102-security-verified.patch
           test "$(git write-tree)" = "$(cat evidence/tree.txt)"
-          git -c user.name=ci -c user.email=ci@localhost commit -m 'Integrate verified LX51 delta onto YC B101'
-          ref="prepared/yc-lx51-b102-run-$GITHUB_RUN_ID"
+          git -c user.name=ci -c user.email=ci@localhost commit -m 'Integrate verified B102 security foundation onto YC B101'
+          ref="prepared/yc-b102-security-run-$GITHUB_RUN_ID"
           basic="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           echo "::add-mask::$basic"
           git -c http.extraheader="AUTHORIZATION: basic $basic" push origin "HEAD:refs/heads/$ref"
