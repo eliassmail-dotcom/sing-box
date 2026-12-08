@@ -14,8 +14,8 @@ env:
   APPLE_SHA: 64a5d46ca8856278128ccdf4c3e028c581542c21
   CORE_FRAMEWORK_RUN: ${{ github.run_id }}
   SYNC_SHA: 2c44f48f4f519489526f0c5d77923b28ffeff44a
-  SECURITY_RUN: '48040481185'
-  SECURITY_GATE: 2ea61be6efb670ff78e32f6cb9409173e1876405
+  SECURITY_RUN: '48045094986'
+  SECURITY_GATE: d424fe2033c896d72418e08cb06a6cb78fcd986f
   CORE_PREFLIGHT_RUN: "47146042216"
   CORE_PREFLIGHT_SHA: f149c7f49283402e414c184a112c5fff995947fa
   YC_BASE: 3199860281c978eadccc82302eda988af0a7750e
@@ -314,6 +314,13 @@ jobs:
         run: |
           set -euo pipefail
           go test -race -count=30 -timeout=5m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./transport/v2rayxhttp/ -run '^TestHTTP1PacketUp$'
+      - name: Stress concurrent EDNS resize on Darwin (2000 first pairs)
+        shell: bash
+        env:
+          GOFLAGS: -mod=readonly
+        run: |
+          set -euo pipefail
+          go test -race -count=20 -timeout=5m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./dns/transport/ -run '^(TestYCUDPSizeUpdateWaitsForReset|TestLxUDPFirstPairLargeEDNS0)$'
       - name: Darwin core regression tests
         shell: bash
         env:
@@ -635,5 +642,5 @@ jobs:
             SFI-b102-1.14.8-XV-security-unsigned.ipa SFI-b102-1.14.8-XV-security-portable.ipa \
             b102-signing-tools.zip verified-ios-libbox.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --prerelease --title "SFI b102 — Security foundation; B101 group policies" \
-            --notes "B102 security checkpoint, NOT complete LX51 migration: verified 1.14.8+5 security fixes, UDP DNS retransmission, uTLS, Tailscale recovery, AWG and dependencies; B101 group policies and all Apple UI/generator features preserved. SPEC168 URLTest and group RPC adaptation excluded pending separate reviewed integration. Exact B101 Apple $APPLE_SHA; security source $SECURITY_SOURCE_SHA; upstream pin $SYNC_SHA. All 270 native tests and core regression gates required."
+            --notes "B102 security checkpoint, NOT complete LX51 migration: verified 1.14.8+5 security fixes, UDP DNS retransmission and synchronized EDNS buffer resize, uTLS, Tailscale recovery, AWG and dependencies; B101 group policies and all Apple UI/generator features preserved. SPEC168 URLTest and group RPC adaptation excluded pending separate reviewed integration. Exact B101 Apple $APPLE_SHA; security source $SECURITY_SOURCE_SHA; upstream pin $SYNC_SHA. All 270 native tests and core regression gates required."
       # Personal delivery is requested separately only after this exact candidate is accepted.
