@@ -74,7 +74,7 @@ jobs:
           test -f protocol/tailscale/start_failure_lx.go
           grep -q 'TestB101CycleOrderedChildBeforeWithinGroup' protocol/group/urltest_cycle_lx_test.go
           grep -q 'TestB101CycleHistorySurvivesLatencyReorder' protocol/group/urltest_cycle_lx_test.go
-          git diff --cached --check
+          git diff --cached --check -- . ':(exclude).github/cronet_get_openwrt.patch'
           git diff --cached --stat
           git -c user.name=ci -c user.email=ci@localhost commit -m 'Integrate pinned B102 security foundation preserving B101 URLTest'
           git submodule update --init --recursive submodules/utls submodules/wireguard-go submodules/sing-tun submodules/gvisor
