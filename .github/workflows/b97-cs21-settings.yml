@@ -1,11 +1,11 @@
-name: YC B101 catalog audit and logical rotation delivery
+name: YC B102 security foundation delivery (B101 group semantics preserved)
 on:
   push:
-    branches: [build/b101-catalog-audit]
+    branches: [build/b102-security-foundation]
     paths: ['.github/workflows/b97-cs21-settings.yml']
   workflow_dispatch:
 concurrency:
-  group: yc-b101-catalog-audit
+  group: yc-b102-security-foundation
   cancel-in-progress: true
 permissions:
   contents: read
@@ -13,7 +13,9 @@ permissions:
 env:
   APPLE_SHA: 64a5d46ca8856278128ccdf4c3e028c581542c21
   CORE_FRAMEWORK_RUN: ${{ github.run_id }}
-  SYNC_SHA: 2f7fdbdcfb398e6ba1c77125c5ab9367b92e4026
+  SYNC_SHA: 2c44f48f4f519489526f0c5d77923b28ffeff44a
+  SECURITY_RUN: '48040481185'
+  SECURITY_GATE: 2ea61be6efb670ff78e32f6cb9409173e1876405
   CORE_PREFLIGHT_RUN: "47146042216"
   CORE_PREFLIGHT_SHA: f149c7f49283402e414c184a112c5fff995947fa
   YC_BASE: 3199860281c978eadccc82302eda988af0a7750e
@@ -25,6 +27,7 @@ jobs:
     timeout-minutes: 45
     outputs:
       core_sha: ${{ steps.pin.outputs.sha }}
+      security_sha: ${{ steps.security.outputs.sha }}
     steps:
       - name: Require exact successful LX47 integration and source materialization
         id: pin
@@ -41,6 +44,19 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/fix/b101-logical-rotation" --jq .object.sha)" = "2bc1cf07c5ae32d4f95898e096da1eb51e3e8a17"
           gh api "repos/$GITHUB_REPOSITORY/compare/c87b903f1ac56ce83d16f7c899cd8a893faeac55...2bc1cf07c5ae32d4f95898e096da1eb51e3e8a17" | jq -e '.status == "ahead" and .behind_by == 0 and (.files | length == 4)'
           echo "sha=2bc1cf07c5ae32d4f95898e096da1eb51e3e8a17" >> "$GITHUB_OUTPUT"
+      - name: Require exact successful security preflight and materialized source
+        id: security
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SECURITY_RUN" --jq .head_sha)" = "$SECURITY_GATE"
+          gh run watch "$SECURITY_RUN" --repo "$GITHUB_REPOSITORY" --exit-status --interval 20
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SECURITY_RUN/jobs" | jq -e '([.jobs[] | select(.name == "integrate" or .name == "materialize") | .conclusion] | length == 2 and all(. == "success"))'
+          sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/prepared/yc-b102-security-run-$SECURITY_RUN" --jq .object.sha)"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha" --jq '.parents[0].sha')" = "$SECURITY_GATE"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
   verify-settings:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -89,6 +105,7 @@ jobs:
     env:
       GOTOOLCHAIN: local
       CORE_SOURCE_SHA: ${{ needs.verify-core.outputs.core_sha }}
+      SECURITY_SOURCE_SHA: ${{ needs.verify-core.outputs.security_sha }}
       CORE_GATE: 92c0d3ad4a7cfea0ef96f53cc7e0a7e77a886536
       CORE_TREE: a078a680649b5f33b3839c05a4e0f489781ffc87
       CORE_RECIPE: 50244466380951e8dedd1f8c892771a220e1ad91
@@ -229,6 +246,48 @@ jobs:
           git -c user.name=ci -c user.email=ci@localhost commit -qm 'Apply B101 logical rotation and B100 recovery to verified Apple LX47'
           git tag -f v1.14.7-lx.47-yc-b101
           git rev-parse HEAD^{tree} > "$RUNNER_TEMP/ios-core-tree.txt"
+      - name: Apply exact regression-tested B102 security source delta
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin "refs/heads/prepared/yc-b102-security-run-$SECURITY_RUN"
+          test "$(git rev-parse FETCH_HEAD)" = "$SECURITY_SOURCE_SHA"
+          test "$(git rev-parse "$SECURITY_SOURCE_SHA^")" = "$SECURITY_GATE"
+          git diff --binary --full-index "$SECURITY_GATE" "$SECURITY_SOURCE_SHA" -- . ':(exclude)go.sum' ':(exclude)test/go.sum' ':(exclude).github/workflows/**' > "$RUNNER_TEMP/security.patch"
+          test -s "$RUNNER_TEMP/security.patch"
+          git apply --3way --index "$RUNNER_TEMP/security.patch" || { git status --short; git diff --cc; exit 1; }
+          for sums in go.sum test/go.sum; do
+            git show "$SECURITY_SOURCE_SHA:$sums" > "$RUNNER_TEMP/security.sum"
+            python3 - "$sums" "$RUNNER_TEMP/security.sum" <<'PY'
+          import sys
+          from pathlib import Path
+          out = Path(sys.argv[1])
+          values = {}
+          for file in (out, Path(sys.argv[2])):
+              for line in file.read_text().splitlines():
+                  if not line.strip():
+                      continue
+                  module, version, checksum = line.split()
+                  key = (module, version)
+                  assert key not in values or values[key] == checksum, key
+                  values[key] = checksum
+          out.write_text(''.join(f'{m} {v} {h}\n' for (m,v),h in sorted(values.items())))
+          PY
+            git add "$sums"
+          done
+          test -z "$(git ls-files -u)"
+          git diff --cached --check -- . ':(exclude).github/cronet_get_openwrt.patch'
+          grep -q 'maxSniffPacketBuffers' route/route.go
+          grep -q 'filepath.IsLocal' experimental/clashapi/server_resources.go
+          test -f dns/transport/udp_retransmit_lx.go
+          test -f protocol/tailscale/start_failure_lx.go
+          git -c user.name=ci -c user.email=ci@localhost commit -qm 'Apply verified B102 security foundation to reconstructed B101 Apple'
+          git tag -f v1.14.8-xv-b102-security
+          git rev-parse HEAD^{tree} > "$RUNNER_TEMP/ios-core-tree.txt"
+          git submodule update --init --recursive submodules/utls submodules/wireguard-go submodules/sing-tun submodules/gvisor
+          for module in sing-tun wireguard-go utls gvisor; do
+            test "$(git ls-tree HEAD submodules/$module | awk '{print $3}')" = "$(git ls-tree "$SECURITY_SOURCE_SHA" submodules/$module | awk '{print $3}')"
+          done
       - name: Derive production Apple tags and compile
         shell: bash
         env:
@@ -266,7 +325,7 @@ jobs:
           ruby -ryaml -e 'print YAML.load_file(ARGV[0]).fetch("jobs").fetch("build").fetch("steps").find { |s| s["name"] == "Isolate upstream UDP test fixture from asynchronous pool repair" }.fetch("run")' "$RUNNER_TEMP/b50.yaml" > "$RUNNER_TEMP/udp-fixture.sh"
           # LX.38 incorporates the pool repair isolation in source; do not apply it twice.
           grep -q 'heal.holdRound()' protocol/group/urltest_rr_udp_lx_test.go
-          go test -race -count=1 -timeout=12m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./adapter/outbound/ ./common/lxsniffguard/ ./common/dialer/ ./common/urltest/ ./common/tls/... ./option/ ./route/... ./protocol/group/... ./protocol/vless/ ./protocol/chain/ ./transport/v2rayxhttp/ ./transport/v2rayquic/ ./common/finalmask/... ./experimental/libbox/... ./service/oomkiller/... ./common/lxtrace/... ./common/srs/... ./dns/ ./daemon/ ./dns/transport/ ./protocol/dns/ ./protocol/http/ ./protocol/mixed/ ./protocol/socks/ ./protocol/tun/ ./common/stun/ ./common/lxhandshake/
+          go test -race -count=1 -timeout=12m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./adapter/outbound/ ./common/lxsniffguard/ ./common/dialer/ ./common/urltest/ ./common/tls/... ./common/sniff/... ./experimental/clashapi/... ./protocol/tailscale/... ./option/ ./route/... ./protocol/group/... ./protocol/vless/ ./protocol/chain/ ./transport/v2rayxhttp/ ./transport/v2rayquic/ ./common/finalmask/... ./experimental/libbox/... ./service/oomkiller/... ./common/lxtrace/... ./common/srs/... ./dns/ ./daemon/ ./dns/transport/ ./protocol/dns/ ./protocol/http/ ./protocol/mixed/ ./protocol/socks/ ./protocol/tun/ ./common/stun/ ./common/lxhandshake/
           git diff --exit-code
       - name: Benchmark rule match counters
         shell: bash
@@ -285,11 +344,11 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent Libbox.xcframework dist/Libbox.xcframework.zip
           cp "$RUNNER_TEMP/ios-core-tree.txt" dist/
           printf '%s\n' "$SYNC_SHA" > dist/upstream-sync-commit.txt
-          printf '%s\n' "$CORE_SOURCE_SHA" > dist/core-source-commit.txt
+          printf '%s\n' "$SECURITY_SOURCE_SHA" > dist/core-source-commit.txt
           (cd dist && shasum -a 256 Libbox.xcframework.zip > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: lx47-b101-ios-libbox
+          name: b102-security-ios-libbox
           path: dist/
           if-no-files-found: error
           retention-days: 7
@@ -297,6 +356,7 @@ jobs:
     needs: [verify-core, libbox]
     env:
       CORE_SOURCE_SHA: ${{ needs.verify-core.outputs.core_sha }}
+      SECURITY_SOURCE_SHA: ${{ needs.verify-core.outputs.security_sha }}
     runs-on: xcode-27
     timeout-minutes: 85
     steps:
@@ -413,10 +473,10 @@ jobs:
                   assert blob==expected,(target,item['filename'],blob)
                   print(target, item['filename'], '1024x1024 opaque PNG verified')
           PY
-      - name: Download exact verified LX47 Libbox from this run
+      - name: Download exact verified B102 security Libbox from this run
         uses: actions/download-artifact@v4
         with:
-          name: lx47-b101-ios-libbox
+          name: b102-security-ios-libbox
           path: framework
       - name: Verify framework and source provenance
         run: |
@@ -424,7 +484,7 @@ jobs:
           cd framework
           shasum -a 256 -c SHA256SUMS
           test "$(cat upstream-sync-commit.txt)" = "$SYNC_SHA"
-          test "$(cat core-source-commit.txt)" = "$CORE_SOURCE_SHA"
+          test "$(cat core-source-commit.txt)" = "$SECURITY_SOURCE_SHA"
           grep -Ex "[0-9a-f]{40}" ios-core-tree.txt
           echo "CORE_TREE=$(cat ios-core-tree.txt)" >> "$GITHUB_ENV"
           ditto -x -k Libbox.xcframework.zip ../apple/
@@ -432,7 +492,7 @@ jobs:
           test -s ../apple/Libbox.xcframework/ios-arm64-simulator/Libbox.framework/Libbox
           mkdir -p ../apple/build
           zip -q -r ../apple/build/verified-ios-libbox.zip .
-      - name: Prepare b101 from the verified packaging recipe
+      - name: Prepare b102 from the verified packaging recipe
         working-directory: apple
         run: |
           set -euo pipefail
@@ -442,15 +502,15 @@ jobs:
           s=p.read_text()
           old='CURRENT_PROJECT_VERSION = 51;'
           assert s.count(old)>=10
-          p.write_text(s.replace(old,'CURRENT_PROJECT_VERSION = 101;'))
+          p.write_text(s.replace(old,'CURRENT_PROJECT_VERSION = 102;'))
           p=Path('scripts/build_b51_ios.sh')
           s=p.read_text()
           assert s.count('build=51')==1 and s.count('--build 51')==2
-          s=s.replace('build=51','build=101').replace('--build 51','--build 101')
-          s=s.replace('SFI-b51-LX37-','SFI-b101-1.14.7-LX47-').replace('b51-signing-tools.zip','b101-signing-tools.zip')
+          s=s.replace('build=51','build=102').replace('--build 51','--build 102')
+          s=s.replace('SFI-b51-LX37-','SFI-b102-1.14.8-XV-security-').replace('b51-signing-tools.zip','b102-signing-tools.zip')
           s=s.replace("'VPNStartupWaitPolicyTests']", "'VPNStartupWaitPolicyTests', 'LocalGeneratorEngineTests', 'IOSOTAUpdateTests', 'TUNSettingsReuseTests', 'CS01CatalogTests', 'VPNFieldRegressionTests', 'CS011ArchitectureTests', 'XVEdgeSwipePolicyTests', 'VPNLifecycleStage2Tests', 'CS012FoundationTests']")
           assert s.count('coreVersion="LX.37"')==1
-          s=s.replace('coreVersion="LX.37"', 'coreVersion="1.14.7-lx.47-yc-b101", coreFrameworkRun=int(os.environ["CORE_FRAMEWORK_RUN"]), upstreamSyncCommit=os.environ["SYNC_SHA"], b54CoreCommit=os.environ["B54_CORE_SHA"], localGeneratorVersion="2.0.0+cs2-b101", localGeneratorSource=os.environ["LOCAL_GENERATOR_SHA"]')
+          s=s.replace('coreVersion="LX.37"', 'coreVersion="1.14.8-xv-b102-security", coreFrameworkRun=int(os.environ["CORE_FRAMEWORK_RUN"]), upstreamSyncCommit=os.environ["SYNC_SHA"], b54CoreCommit=os.environ["B54_CORE_SHA"], localGeneratorVersion="2.0.0+cs2-b101", localGeneratorSource=os.environ["LOCAL_GENERATOR_SHA"]')
           # Reuse the proven recipe; split the native gates and packaging.
           summary = s.index('xcrun xcresulttool get test-results summary')
           archive = s.index('xcodebuild archive -quiet', summary)
@@ -494,7 +554,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: b101-lx47-xctest
+          name: b102-security-xctest
           path: |
             apple/build/B51.xcresult
             apple/build/CI-*.xcresult
@@ -516,14 +576,14 @@ jobs:
           python3 - <<'PY'
           import zipfile, plistlib
           from pathlib import Path
-          for ipa in Path('build').glob('SFI-b101-*.ipa'):
+          for ipa in Path('build').glob('SFI-b102-*.ipa'):
               with zipfile.ZipFile(ipa) as z:
                   bundles = [p for p in z.namelist() if p.startswith('Payload/') and (p.endswith('.app/Info.plist') or p.endswith('.appex/Info.plist'))]
                   assert any(p.count('/')==2 and p.endswith('.app/Info.plist') for p in bundles), ipa
                   for p in bundles:
                       info = plistlib.loads(z.read(p))
-                      assert str(info.get('CFBundleVersion')) == '101', (ipa.name, p, info.get('CFBundleVersion'))
-                  print(ipa.name, 'all', len(bundles), 'app/extension build numbers verified: 101')
+                      assert str(info.get('CFBundleVersion')) == '102', (ipa.name, p, info.get('CFBundleVersion'))
+                  print(ipa.name, 'all', len(bundles), 'app/extension build numbers verified: 102')
                   found = []
                   for p in z.namelist():
                       if '/PlugIns/' not in p or not p.endswith('.appex/Info.plist'):
@@ -537,16 +597,16 @@ jobs:
                       found.append(executable)
                   assert len(found) == 1, (ipa, found)
                   print(ipa, found[0], 'First-Light marker linked')
-          assert len(list(Path('build').glob('SFI-b101-*.ipa'))) == 2
+          assert len(list(Path('build').glob('SFI-b102-*.ipa'))) == 2
           PY
       - name: Upload verified IPA
         uses: actions/upload-artifact@v4
         with:
-          name: b101-lx47-candidate
+          name: b102-security-candidate
           path: |
-            apple/build/SFI-b101-1.14.7-LX47-unsigned.ipa
-            apple/build/SFI-b101-1.14.7-LX47-portable.ipa
-            apple/build/b101-signing-tools.zip
+            apple/build/SFI-b102-1.14.8-XV-security-unsigned.ipa
+            apple/build/SFI-b102-1.14.8-XV-security-portable.ipa
+            apple/build/b102-signing-tools.zip
             apple/build/verified-ios-libbox.zip
             apple/build/SHA256SUMS
           if-no-files-found: error
@@ -556,6 +616,7 @@ jobs:
     needs: [verify-core, build]
     env:
       CORE_SOURCE_SHA: ${{ needs.verify-core.outputs.core_sha }}
+      SECURITY_SOURCE_SHA: ${{ needs.verify-core.outputs.security_sha }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -563,29 +624,16 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: b101-lx47-candidate
+          name: b102-security-candidate
       - name: Publish verified candidate
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           sha256sum -c SHA256SUMS
-          gh release create "candidate-ios-b101-catalog-audit-run-$GITHUB_RUN_ID" \
-            SFI-b101-1.14.7-LX47-unsigned.ipa SFI-b101-1.14.7-LX47-portable.ipa \
-            b101-signing-tools.zip verified-ios-libbox.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --prerelease --title "SFI 1.14.9 b101 — Catalog audit + logical rotation" \
-            --notes "B101: redacted catalog audit ZIP with persistent IDs and archive size, named draft labels and compact connection card, exact compound fallback alias repair, group-first manual rotation and bounded visited set. Archive retention and actual-device identity audit deferred pending export. B100: bounded active-tier positive-evidence refresh before next-node failure, no quarantine reset or live stream interruption, localized iOS errors. B99: compact profile header, concise service names, sorted list, visual grouping only, profile-specific aliases and independent rule editing. B98: native traffic profiles projected from accepted routing/DNS conditions, typed existing-value edits, nested logic and shared occurrences, conflict detection; source custom policy UI renamed. This does not yet implement full reverse hydration of every CS2 resource or structural rule creation. Apple $APPLE_SHA; CS2.1: selected-profile settings prefilled from last accepted JSON, route and DNS destinations, group membership and chain order, Tailscale detour; per-profile overrides, safe refresh rebase, transactional validation and rollback; original shared CS2 compiler unchanged. Advanced CS2 and existing LX settings preserved; Dashboard local profile refresh with pinned source and rollback; approved xv icon; Config Studio 2.0 including multi-source, routing, reusable conditions, groups, strategies, chains, DNS resources and templates; visible classification and pool rules, Основные catalog name, unchanged default graph and source-pool topology; named provider fallback variants where verified; compact source navigation opens the catalog directly; apply reviewed catalog policy to explicitly bound local profile, stable applied-input fingerprint, validation and transactional rollback, no network download and no automatic start when VPN is off; unique connection counts, expandable details, W/R/G/T and inherited/manual labels, filters, classification, archive and per-occurrence passports preserved; independent B77 baseline and native regressions. LX.47 + DNS reset generations, canceled Sniff Guard attempt guard, SPEC126 core $CORE_SOURCE_SHA / CI $CORE_FRAMEWORK_RUN; alpha.66 $LOCAL_GENERATOR_SHA; DNS protocol or port 53; TUN manual route fix and bounded log batches. B77 lifecycle, diagnostics, Tailscale and hot reload preserved. All functional tests preserved; screenshots removed; one warm simulator; durable verified Libbox cache. Physical-device validation remains separate."
-      - name: Request the enrolled personal OTA build
-        env:
-          GH_TOKEN: ${{ secrets.OTA_DISPATCH_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [ -z "$GH_TOKEN" ]; then
-            echo "::notice::Private signing is the authoritative delivery gate. Exact personal OTA request must be committed to private delivery/ota-request.json; no delivery success is claimed here."
-            exit 0
-          fi
-          tag="candidate-ios-b101-catalog-audit-run-$GITHUB_RUN_ID"
-          if ! jq -n --arg tag "$tag" '{ref:"main",inputs:{release_tag:$tag,recipient:"ios-sign-personal",publish_ota:true}}' |
-            gh api --method POST repos/eliassmail-dotcom/yfvlconf/actions/workflows/ios-zsign-delivery.yml/dispatches --input - >/dev/null; then
-            echo "::warning::Private OTA dispatch failed; submit exact private OTA request. Candidate release is not delivered."
-          fi
+          gh release create "candidate-ios-b102-security-foundation-run-$GITHUB_RUN_ID" \
+            SFI-b102-1.14.8-XV-security-unsigned.ipa SFI-b102-1.14.8-XV-security-portable.ipa \
+            b102-signing-tools.zip verified-ios-libbox.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --title "SFI b102 — Security foundation; B101 group policies" \
+            --notes "B102 security checkpoint, NOT complete LX51 migration: verified 1.14.8+5 security fixes, UDP DNS retransmission, uTLS, Tailscale recovery, AWG and dependencies; B101 group policies and all Apple UI/generator features preserved. SPEC168 URLTest and group RPC adaptation excluded pending separate reviewed integration. Exact B101 Apple $APPLE_SHA; security source $SECURITY_SOURCE_SHA; upstream pin $SYNC_SHA. All 270 native tests and core regression gates required."
+      # Personal delivery is requested separately only after this exact candidate is accepted.
