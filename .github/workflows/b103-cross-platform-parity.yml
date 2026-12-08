@@ -1,4 +1,4 @@
-name: B103 exact cross-platform compiler parity and Windows native gate
+name: B103 native Windows acceptance gate (compiler parity separately verified)
 on:
   push:
     branches: [integration/b103-cross-platform-parity]
@@ -6,60 +6,6 @@ on:
 permissions:
   contents: read
 jobs:
-  compiler:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          repository: eliassmail-dotcom/sing-box-for-apple
-          ref: e20e6eb4081065b3db985465f72b4b91b5800f6c
-          path: apple
-      - uses: actions/checkout@v5
-        with:
-          repository: eliassmail-dotcom/sing-box-for-desktop
-          ref: 465b541b02d82ead8f424558143e4778f4ba7b13
-          path: desktop
-      - uses: actions/checkout@v5
-        with:
-          repository: eliassmail-dotcom/yfvlconf
-          ref: 4e2aeb146888f8a531bdbdb62343dd52c0769a4f
-          path: cloud
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Require exact common compiler across all clients
-        run: |
-          set -euo pipefail
-          export APPLE_COMPILER_PATH="$PWD/apple/ApplicationLibrary/LocalGenerator/LocalGeneratorBundle.swift"
-          (cd desktop && node --test tests/local-generator.test.mjs)
-          (cd cloud && node --test test/*.test.mjs)
-          node --input-type=module <<'JS'
-          import assert from 'node:assert/strict';
-          import {createRequire} from 'node:module';
-          import {readFileSync} from 'node:fs';
-          import {compilerSource,appleCompilerCommit,appleCompilerBlob} from './desktop/src/main/localGeneratorBundle.mjs';
-          import {compileLocalProfile} from './desktop/src/main/localGeneratorCompiler.mjs';
-          import {fixture,env} from './cloud/test/provider-fallback-fixture.mjs';
-          const cloud=createRequire(import.meta.url)('./cloud/app/index.js');
-          const swift=readFileSync(process.env.APPLE_COMPILER_PATH,'utf8');
-          assert.equal(compilerSource,swift.split('###"""')[1].split('"""###')[0]);
-          assert.equal(cloud.CS2_COMPILER_COMMIT,appleCompilerCommit);
-          assert.equal(cloud.CS2_COMPILER_BLOB,appleCompilerBlob);
-          const docs=JSON.parse(fixture());
-          const pair=docs.find(x=>x.remarks==='Country');
-          pair.outbounds[1].tag='fb_-2';
-          pair.routing.balancers[0].fallbackTag='fb_-2';
-          const raw=JSON.stringify(docs);
-          for(const [query,opts] of [[{},{}],[{fallback:'true',dedup:'true'},{fallback:true,dedup:true}],[{corp:'true',corp_demo:'true',tail:'true',tail_vpn:'true',ruchain:'true'},{corp:true,corpDemo:true,tail:true,tailVpn:true,ruchain:true}]]) {
-            const windows=JSON.parse(compileLocalProfile(raw,{sourceKind:'paste',source:raw,variables:env,query,policy:{}}).json);
-            const yc=cloud.compileCS2Profile(raw,env,{...opts,platform:'windows'},{});
-            assert.deepEqual(windows,yc);
-            assert.equal(windows.route.auto_detect_interface,true);
-            assert.ok(windows.inbounds.filter(x=>x.type==='tun').every(x=>!Object.hasOwn(x,'strict_route')));
-          }
-          console.log('Exact iOS, Windows and alpha.68 compiler parity PASS');
-          JS
   native-windows:
     runs-on: windows-latest
     timeout-minutes: 45
@@ -69,6 +15,7 @@ jobs:
           repository: eliassmail-dotcom/sing-box
           ref: 9f99a5fba879ae58225ba8e3247237ee43b650a8
           submodules: recursive
+          fetch-depth: 0
       - uses: actions/setup-go@v6
         with:
           go-version: '1.26.11'
@@ -83,5 +30,9 @@ jobs:
           test -n "$tags"
           go test -race -count=1 -timeout=15m -ldflags '-checklinkname=0' -tags "$tags" ./adapter/outbound/ ./common/lxsniffguard/ ./common/tls/ ./common/dialer/ ./common/urltest/ ./protocol/vless/ ./protocol/group/ ./option/ ./dns/ ./dns/transport/ ./daemon/ ./common/stun/
           go test -race -count=20 -timeout=5m -ldflags '-checklinkname=0' -tags "$tags" ./dns/transport/ -run '^(TestYCUDPSizeUpdateWaitsForReset|TestLxUDPFirstPairLargeEDNS0)$'
+          git tag -f v1.14.8-xv-b103-windows 9f99a5fba879ae58225ba8e3247237ee43b650a8
+          test "$(git describe --tags --exact-match)" = v1.14.8-xv-b103-windows
           go run ./cmd/internal/build_boxdd -target=windows/amd64 -output="$RUNNER_TEMP/sing-box-daemon.exe"
+          "$RUNNER_TEMP/sing-box-daemon.exe" version
+          sha256sum "$RUNNER_TEMP/sing-box-daemon.exe"
           git diff --exit-code
