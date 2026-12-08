@@ -330,3 +330,43 @@ func TestB100CycleRefreshFasterAlternativeDoesNotRotateBack(t *testing.T) {
 		t.Fatalf("want recovered faster b, got %s %v", got, err)
 	}
 }
+
+func TestB101CycleOrderedChildBeforeWithinGroup(t *testing.T) {
+	a, b := newFailoverNode("a",0), newFailoverNode("b",0)
+	pair, child := lxNestedURLTest(t,"logical-a",a,b)
+	pair.ordered = true
+	peer := newFailoverNode("peer",0)
+	history := urltest.NewHistoryStorage()
+	child.history = history
+	child.setSelectedTCPLx(a)
+	parent := &URLTestGroup{ctx:context.Background(),logger:logger.NOP(),
+		outbounds:[]adapter.Outbound{pair,peer},history:history}
+	parent.setSelectedTCPLx(pair)
+	for tag, delay := range map[string]uint16{"a":100,"b":20,"peer":120} { lxAlive(parent,tag,delay) }
+	if got,err := parent.cycleNode(0); err != nil || got != "peer" {
+		t.Fatalf("must leave the ordered child first: %s %v",got,err)
+	}
+	if child.selectedForNetworkLx(N.NetworkTCP)!=a { t.Fatal("child changed during parent rotation") }
+	if got,err := parent.cycleNode(0); err != nil || got != "a" { t.Fatalf("want logical-a: %s %v",got,err) }
+	history.DeleteURLTestHistory("peer")
+	probed:=false
+	got,err:=parent.cycleNodeWithRefresh(func(ctx context.Context, links []string, node adapter.Outbound)(uint16,error){
+		if node.Tag()!="peer" {t.Errorf("unexpected probe %s",node.Tag())}
+		probed=true
+		return 0,errors.New("unavailable")
+	})
+	if err != nil || got != "b" || !probed { t.Fatalf("must try outer peer before cached internal backup: %s %v probed=%v",got,err,probed) }
+	if parent.selectedForNetworkLx(N.NetworkTCP)!=pair || child.selectedForNetworkLx(N.NetworkTCP)!=b { t.Fatal("internal fallback moved parent") }
+}
+
+func TestB101CycleHistorySurvivesLatencyReorder(t *testing.T) {
+	a,b,c:=newFailoverNode("a",0),newFailoverNode("b",0),newFailoverNode("c",0)
+	g:=newFailoverTestGroup(t,a,b,c)
+	g.hold=false
+	g.setSelectedTCPLx(a)
+	lxAlive(g,"a",40); lxAlive(g,"b",60); lxAlive(g,"c",90)
+	if got,err:=g.cycleNode(0); err!=nil || got!="b" {t.Fatalf("first: %s %v",got,err)}
+	lxAlive(g,"b",20); lxAlive(g,"a",30)
+	if got,err:=g.cycleNode(0); err!=nil || got!="c" {t.Fatalf("must not bounce back to a: %s %v",got,err)}
+	if got,err:=g.cycleNode(0); err!=nil || got!="b" {t.Fatalf("new cycle: %s %v",got,err)}
+}
