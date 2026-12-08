@@ -58,6 +58,7 @@ type lxURLTestGroup struct {
 	lastSwitchUDP              atomic.Int64
 	manualHold                 atomic.Pointer[lxManualHold]
 	cycleRefreshRunning        atomic.Bool
+	cycleVisited               map[string]bool // manual logical cycle, protected by updateAccess
 	selectionWriter            sync.Mutex // all writes; readers keep upstream atomic loads
 	passiveGuard               *lxPassiveGuard
 	priorityOutbounds          map[string]bool
