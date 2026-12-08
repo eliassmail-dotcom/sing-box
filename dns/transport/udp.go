@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"net"
+	"sync"
 	"sync/atomic"
 
 	"github.com/sagernet/sing-box/adapter"
@@ -35,9 +36,10 @@ type UDPTransport struct {
 	dns.TransportAdapter
 	logger logger.ContextLogger
 
-	dialer     N.Dialer
-	serverAddr M.Socksaddr
-	udpSize    atomic.Int32
+	dialer        N.Dialer
+	serverAddr    M.Socksaddr
+	udpSize       atomic.Int32
+	udpSizeAccess sync.Mutex
 
 	multiplexer *queryMultiplexer
 }
@@ -101,7 +103,7 @@ func (t *UDPTransport) CloseIdleConnections() {
 
 func (t *UDPTransport) Exchange(ctx context.Context, message *mDNS.Msg) (*mDNS.Msg, error) {
 	t.updateUDPSize(message)
-	response, err := t.multiplexer.Exchange(ctx, message)
+	response, err := t.exchangeLx(ctx, message) // lx: SPEC 177 — retransmit an unanswered query; upstream: t.multiplexer.Exchange(ctx, message)
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +116,8 @@ func (t *UDPTransport) Exchange(ctx context.Context, message *mDNS.Msg) (*mDNS.M
 
 func (t *UDPTransport) ExchangeAsync(ctx context.Context, message *mDNS.Msg, callback func(response *mDNS.Msg, err error)) {
 	t.updateUDPSize(message)
-	t.multiplexer.ExchangeAsync(ctx, message, func(response *mDNS.Msg, err error) {
+	// lx: SPEC 177 — retransmit an unanswered query; upstream: t.multiplexer.ExchangeAsync(ctx, message, ...)
+	t.exchangeAsyncLx(ctx, message, func(response *mDNS.Msg, err error) {
 		if err == nil && response.Truncated {
 			t.logger.InfoContext(ctx, "response truncated, retrying with TCP")
 			go func() {
@@ -127,20 +130,19 @@ func (t *UDPTransport) ExchangeAsync(ctx context.Context, message *mDNS.Msg, cal
 }
 
 func (t *UDPTransport) updateUDPSize(message *mDNS.Msg) {
+	// Serialize the entire resize, including Reset, even for callers
+	// that see the new size or do not supply EDNS0. Otherwise a
+	// parallel first query can acquire the pool we are about to close.
+	t.udpSizeAccess.Lock()
+	defer t.udpSizeAccess.Unlock()
 	edns0Opt := message.IsEdns0()
 	if edns0Opt == nil {
 		return
 	}
 	udpSize := int32(edns0Opt.UDPSize())
-	for {
-		current := t.udpSize.Load()
-		if udpSize <= current {
-			return
-		}
-		if t.udpSize.CompareAndSwap(current, udpSize) {
-			t.Reset()
-			return
-		}
+	if udpSize > t.udpSize.Load() {
+		t.udpSize.Store(udpSize)
+		t.Reset()
 	}
 }
 
