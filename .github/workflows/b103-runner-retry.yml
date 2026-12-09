@@ -1,0 +1,91 @@
+name: B103 exact-run queue retry controller
+on:
+  push:
+    branches: [ops/b103-runner-retry-48078536194]
+    paths: ['.github/workflows/b103-runner-retry.yml']
+  workflow_dispatch:
+permissions:
+  actions: write
+  contents: read
+concurrency:
+  group: b103-queue-controller-48078536194
+  cancel-in-progress: false
+jobs:
+  allocate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TARGET_RUN: '48078536194'
+      TARGET_SHA: '9e8ce9124fe4f98f002b2156dc8f1b2386c6b1b1'
+    steps:
+      - name: Retry only unallocated build jobs after 60 seconds
+        run: |
+          python3 -u - <<'PY'
+          import datetime as dt, json, os, time, urllib.request, urllib.error
+          repo = os.environ["GITHUB_REPOSITORY"]
+          assert repo == "eliassmail-dotcom/sing-box"
+          base = "https://api.github.com/repos/" + repo + "/actions/"
+          runid = os.environ["TARGET_RUN"]
+          def api(path, method="GET"):
+              req = urllib.request.Request(base + path, method=method,
+                  headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"],
+                           "Accept":"application/vnd.github+json",
+                           "X-GitHub-Api-Version":"2022-11-28"},
+                  data=b"{}" if method=="POST" else None)
+              try:
+                  with urllib.request.urlopen(req, timeout=20) as res:
+                      body = res.read()
+                      return json.loads(body) if body else {}
+              except urllib.error.HTTPError as e:
+                  raise SystemExit(f"{method} {path}: HTTP {e.code}")
+          def state():
+              run = api("runs/"+runid)
+              assert run["head_sha"] == os.environ["TARGET_SHA"]
+              assert run["head_branch"] == "build/b103-catalog-stability"
+              jobs = api("runs/"+runid+"/jobs?filter=latest&per_page=100")["jobs"]
+              build = next((j for j in jobs if j["name"]=="build"), None)
+              return run, build
+          def unallocated(j):
+              return j and j["status"]=="queued" and not j.get("runner_name") and not j.get("steps")
+          def never_started(j):
+              return j and j["conclusion"]=="cancelled" and not j.get("runner_name") and not j.get("steps")
+          deadline = time.monotonic() + 80*60
+          observed = None
+          while time.monotonic() < deadline:
+              run, j = state()
+              attempt = run["run_attempt"]
+              if j and (j.get("runner_name") or j["status"]=="in_progress" or j.get("steps")):
+                  if j["status"]=="completed" and j["conclusion"]!="success":
+                      raise SystemExit("Native job actually ran and failed; inspect tests, do not auto-retry")
+                  print(f"Runner allocated: attempt {attempt}, job {j['id']}, status {j['status']}")
+                  break
+              if run["status"]=="completed":
+                  if not never_started(j):
+                      raise SystemExit("Source completed for another reason; manual review required")
+                  if attempt >= 49:
+                      raise SystemExit("GitHub rerun attempt limit approaching; no further retry")
+                  print(f"Retrying never-started job {j['id']} (attempt {attempt+1})")
+                  api("jobs/"+str(j["id"])+"/rerun","POST")
+                  time.sleep(8)
+                  continue
+              if unallocated(j):
+                  age=(dt.datetime.now(dt.timezone.utc)-dt.datetime.fromisoformat(j["created_at"].replace("Z","+00:00"))).total_seconds()
+                  if observed != j["id"]:
+                      print(f"Attempt {attempt}, job {j['id']}: waiting for runner")
+                      observed=j["id"]
+                  if age >= 60:
+                      # Re-read immediately before cancelling; never cancel a running build.
+                      fresh, current=state()
+                      if fresh["run_attempt"]==attempt and unallocated(current) and current["id"]==j["id"]:
+                          print(f"Queue age {age:.0f}s: cancel only this exact source run")
+                          api("runs/"+runid+"/cancel","POST")
+                          for _ in range(60):
+                              time.sleep(3)
+                              latest, job=state()
+                              if latest["status"]=="completed": break
+                          else: raise SystemExit("Cancellation not confirmed; stop to avoid duplicate builds")
+                          continue
+              time.sleep(5)
+          else: raise SystemExit("Controller time budget exhausted; no runner allocated")
+          PY
