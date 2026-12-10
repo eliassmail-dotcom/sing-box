@@ -774,3 +774,4 @@ jobs:
       # Personal delivery is requested separately only after this exact candidate is accepted.
 # Retry B105 delivery after Apple runner queue stall; identical source and gates.
 # Full retry 23 after cancelled Libbox job; source pins and mandatory gates unchanged.
+# Full retry 24 after Libbox runner did not start; source pins and mandatory gates unchanged.
