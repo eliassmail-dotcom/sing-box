@@ -1,7 +1,7 @@
-name: Probe alternative compatible iOS runner
+name: B106 probe alternative compatible iOS runner
 on:
   push:
-    branches: [build/b97-cs21-settings]
+    branches: [build/b106-config-studio]
     paths: ['.github/workflows/b97-ios-runner-probe.yml']
   workflow_dispatch:
 permissions:
