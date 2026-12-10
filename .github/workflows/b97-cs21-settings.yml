@@ -13,7 +13,7 @@ permissions:
 env:
   APPLE_SHA: 1fa842b7beac97e2d56479939bfa3b69a041bcfd
   CORE_FRAMEWORK_RUN: ${{ github.run_id }}
-  B104_CORE_SHA: ff74dad41a8541c2181c69966647ff5b2239ade2
+  B104_CORE_SHA: 3f7e6d563fa7e7b45e63a7aff29ba51a9657a9ae
   SYNC_SHA: 2c44f48f4f519489526f0c5d77923b28ffeff44a
   SECURITY_RUN: '48045094986'
   SECURITY_GATE: d424fe2033c896d72418e08cb06a6cb78fcd986f
@@ -63,8 +63,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/prepared/yc-b104-srs-memory" --jq .object.sha)" = "$B104_CORE_SHA"
-          gh api "repos/$GITHUB_REPOSITORY/compare/9f99a5fba879ae58225ba8e3247237ee43b650a8...$B104_CORE_SHA" | jq -e '.status == "ahead" and .behind_by == 0 and .ahead_by == 2'
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/prepared/yc-b104-verified-run-48488309827" --jq .object.sha)" = "$B104_CORE_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/compare/9f99a5fba879ae58225ba8e3247237ee43b650a8...$B104_CORE_SHA" | jq -e '.status == "ahead" and .behind_by == 0 and .ahead_by == 4'
 
   verify-settings:
     runs-on: ubuntu-latest
@@ -301,13 +301,32 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git fetch origin refs/heads/prepared/yc-b104-srs-memory
+          git fetch origin refs/heads/prepared/yc-b104-verified-run-48488309827
           test "$(git rev-parse FETCH_HEAD)" = "$B104_CORE_SHA"
           test "$(git merge-base "$SECURITY_SOURCE_SHA" "$B104_CORE_SHA")" = "$SECURITY_SOURCE_SHA"
-          git diff --binary --full-index "$SECURITY_SOURCE_SHA" "$B104_CORE_SHA" -- . > "$RUNNER_TEMP/b104.patch"
+          git diff --binary --full-index "$SECURITY_SOURCE_SHA" "$B104_CORE_SHA" -- . ':(exclude)go.sum' ':(exclude)test/go.sum' > "$RUNNER_TEMP/b104.patch"
           test -s "$RUNNER_TEMP/b104.patch"
           git apply --3way --index "$RUNNER_TEMP/b104.patch" || { git status --short; git diff --cc; exit 1; }
           test -z "$(git ls-files -u)"
+          git diff --cached --check
+          for sums in go.sum test/go.sum; do
+            git show "$B104_CORE_SHA:$sums" > "$RUNNER_TEMP/b104.sum"
+            python3 - "$sums" "$RUNNER_TEMP/b104.sum" <<'PY'
+          import sys
+          from pathlib import Path
+          out=Path(sys.argv[1])
+          values={}
+          for file in (out,Path(sys.argv[2])):
+              for line in file.read_text().splitlines():
+                  if not line.strip(): continue
+                  module,version,checksum=line.split()
+                  key=(module,version)
+                  assert key not in values or values[key]==checksum,key
+                  values[key]=checksum
+          out.write_text(''.join(f'{m} {v} {h}\n' for (m,v),h in sorted(values.items())))
+          PY
+            git add "$sums"
+          done
           git diff --cached --check
           git -c user.name=ci -c user.email=ci@localhost commit -qm 'Apply B104 SRS memory and gRPC leak fixes'
           git tag -f v1.14.8-xv-b104
