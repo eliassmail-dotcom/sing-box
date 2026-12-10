@@ -420,3 +420,4 @@ jobs:
             --prerelease --title "SFI b106 — Config Studio transaction and refresh" \
             --notes "B106 Config Studio: safer profile transactions and batch refresh, compact settings; exact accepted B105 Libbox, 277 native tests required. Apple $APPLE_SHA; core $B105_CORE_SHA. Shared generator semantics unchanged."
       # Personal delivery is requested separately only after this exact candidate is accepted.
+# Retry B106 after xcode-27 runner did not allocate; source and test gates unchanged.
