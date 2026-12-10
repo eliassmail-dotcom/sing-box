@@ -125,10 +125,16 @@ func (c *Client) DialContext(ctx context.Context) (net.Conn, error) {
 			if handshakeTimedOut.Load() {
 				err = os.ErrDeadlineExceeded
 			}
+			// The failed request will never drain the upload pipe. Wake pending writes.
+			_ = pipeInReader.CloseWithError(err)
 			conn.setup(nil, err)
+			cancel()
 		} else if response.StatusCode != 200 {
-			response.Body.Close()
-			conn.setup(nil, E.New("v2ray-grpc: unexpected status: ", response.Status))
+			_ = response.Body.Close()
+			err = E.New("v2ray-grpc: unexpected status: ", response.Status)
+			_ = pipeInReader.CloseWithError(err)
+			conn.setup(nil, err)
+			cancel()
 		} else {
 			conn.setup(response.Body, nil)
 		}
