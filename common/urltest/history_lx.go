@@ -39,3 +39,16 @@ func (s *HistoryStorage) RestoreURLTestHistoryLx(tag string, history *adapter.UR
 	s.notifyUpdated()
 	return true
 }
+
+
+// StoreURLTestHistoryIfNewerYC commits only evidence at least as recent as
+// the stored record, atomically with the comparison.
+func (s *HistoryStorage) StoreURLTestHistoryIfNewerYC(tag string, history *adapter.URLTestHistory) bool {
+	s.access.Lock()
+	defer s.access.Unlock()
+	old := s.delayHistory[tag]
+	if old != nil && !old.Time.Before(history.Time) { return false }
+	s.delayHistory[tag] = history
+	s.notifyUpdated()
+	return true
+}

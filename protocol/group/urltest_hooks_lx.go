@@ -76,7 +76,7 @@ type lxURLTestGroup struct {
 	// мёртв»; сброс только доказательством жизни (успешный дайл / ответ на пробу).
 	// forcedRetestRunning + lastForcedRetest — уровень-триггер аварийного
 	// force-прогона с дельта-лимитом от КОНЦА прошлого прогона.
-	penalties           sync.Map
+	penalties           ycPenaltyBook
 	forcedRetestRunning atomic.Bool
 	lastForcedRetest    common.TypedValue[time.Time]
 }

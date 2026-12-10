@@ -176,6 +176,7 @@ func (s *URLTest) InterfaceUpdated(ctx context.Context) {
 	if group == nil {
 		return
 	}
+	group.penaltyResetAllYC() // SPEC168 N3: do not carry a previous network's penalties
 	if group.pause.IsDevicePaused() || group.pause.IsNetworkPaused() {
 		return
 	}

@@ -47,7 +47,7 @@ import (
 	"context"
 	"errors"
 	"net"
-	"sync/atomic"
+	"sync"
 	"syscall"
 	"time"
 
@@ -106,25 +106,58 @@ func (g *URLTestGroup) pathDead(node adapter.Outbound, err error) bool {
 	return isPathDeadDialError(err, penaltySiteOnOpen(g.ctx, g.outbound, node))
 }
 
+// B105 / SPEC168 S7: bounded, lazily decaying penalties, while preserving
+// XV's successful-path reset and priority/failover behavior.
+const ycPenaltyMax int64 = 12
+
+type ycPenaltyBook struct {
+	mu sync.Mutex
+	entries map[string]ycPenaltyEntry
+}
+type ycPenaltyEntry struct {
+	count int64
+	last time.Time
+}
+func (e ycPenaltyEntry) value(now time.Time, interval time.Duration) int64 {
+	if e.count == 0 || interval <= 0 {
+		return e.count
+	}
+	periods := now.Sub(e.last)/interval
+	if periods <= 0 { return e.count }
+	if periods >= 63 { return 0 }
+	return e.count >> uint(periods)
+}
+func (g *URLTestGroup) penaltyAtYC(tag string, now time.Time) int64 {
+	book := &g.penalties
+	book.mu.Lock()
+	defer book.mu.Unlock()
+	return book.entries[tag].value(now,g.interval)
+}
 func (g *URLTestGroup) penaltyOf(tag string) int64 {
-	value, ok := g.penalties.Load(tag)
-	if !ok {
-		return 0
-	}
-	return value.(*atomic.Int64).Load()
+	return g.penaltyAtYC(tag,time.Now())
 }
-
+func (g *URLTestGroup) penaltyAddAtYC(tag string, now time.Time) {
+	if tag == "" { return }
+	book := &g.penalties
+	book.mu.Lock()
+	defer book.mu.Unlock()
+	if book.entries == nil { book.entries=make(map[string]ycPenaltyEntry) }
+	book.entries[tag]=ycPenaltyEntry{count:min(ycPenaltyMax,book.entries[tag].value(now,g.interval)+1),last:now}
+}
 func (g *URLTestGroup) penaltyAdd(tag string) {
-	value, _ := g.penalties.LoadOrStore(tag, new(atomic.Int64))
-	value.(*atomic.Int64).Add(1)
+	g.penaltyAddAtYC(tag,time.Now())
 }
-
-// penaltyReset — единственный путь обнуления: доказательство жизни (успешный
-// боевой дайл или ответ на пробу).
 func (g *URLTestGroup) penaltyReset(tag string) {
-	if value, ok := g.penalties.Load(tag); ok {
-		value.(*atomic.Int64).Store(0)
-	}
+	book := &g.penalties
+	book.mu.Lock()
+	defer book.mu.Unlock()
+	delete(book.entries,tag)
+}
+func (g *URLTestGroup) penaltyResetAllYC() {
+	book := &g.penalties
+	book.mu.Lock()
+	defer book.mu.Unlock()
+	book.entries=nil
 }
 
 // fastestByDelay — узел с минимальной задержкой среди имеющих history: чистая

@@ -127,7 +127,7 @@ func (g *URLTestGroup) holdCheck(ctx context.Context, fresh bool) map[string]uin
 
 // probeNow probes the given members whatever the age of their history.
 func (g *URLTestGroup) probeNow(ctx context.Context, members ...adapter.Outbound) map[string]uint16 {
-	return urlTestOutboundsLinksLx(withProbeAlive(ctx, g.penaltyReset), g.outbound, g.history, g.logger, members, g.probeLinks(), 0, true)
+	return urlTestOutboundsLinksLx(withYCUrgentBatch(withProbeAlive(ctx, g.penaltyReset), nil), g.outbound, g.history, g.logger, members, g.probeLinks(), 0, true)
 }
 
 // holdSelect is the selection of a hold group used by performSelectionUpdate.

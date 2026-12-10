@@ -160,9 +160,7 @@ func (b *ycUrgentBatch) record(leaf string, delay uint16, alive bool) {
 		// Commit positive evidence before the selection becomes visible.
 		leaf := RealTag(best, N.NetworkTCP)
 		if record := b.alive[leaf]; record != nil {
-			if old := g.history.LoadURLTestHistory(leaf); old == nil || old.Time.Before(record.Time) {
-				g.history.StoreURLTestHistory(leaf, record)
-			}
+			g.history.StoreURLTestHistoryIfNewerYC(leaf, record)
 		}
 		if current != nil {
 			leaf := RealTag(current, N.NetworkTCP)
