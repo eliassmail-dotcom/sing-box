@@ -773,3 +773,4 @@ jobs:
             --notes "B105 connections candidate: verified B104 Apple reconstruction plus B105 exact connection delta and additive group RPC; 275 native gates required. Apple $APPLE_SHA; B105 source $B105_CORE_SHA; B104 source $B104_CORE_SHA. Local generator remains unchanged."
       # Personal delivery is requested separately only after this exact candidate is accepted.
 # Retry B105 delivery after Apple runner queue stall; identical source and gates.
+# Full retry 23 after cancelled Libbox job; source pins and mandatory gates unchanged.
