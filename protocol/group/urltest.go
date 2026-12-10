@@ -588,6 +588,7 @@ type urlTestBatch struct {
 	result   map[string]uint16
 	stored   map[string]*adapter.URLTestHistory
 	deleted  []string
+	firstProbes map[string]*ycFirstProbe
 }
 
 func URLTestOutbounds(ctx context.Context, outboundManager adapter.OutboundManager, history *urltest.HistoryStorage, logger log.Logger, outbounds []adapter.Outbound, link string, interval time.Duration, force bool) map[string]uint16 {
@@ -621,7 +622,23 @@ func urlTestOutboundsBatchLx(ctx context.Context, outboundManager adapter.Outbou
 		result:   make(map[string]uint16),
 		stored:   make(map[string]*adapter.URLTestHistory),
 	}
-	testBatch.test(outbounds, links, interval, force)
+	if urgent := ycUrgentFrom(ctx); urgent != nil {
+		first, rest := urgent.partition(outbounds)
+		testBatch.firstProbes = make(map[string]*ycFirstProbe, len(first))
+		for _, member := range first {
+			testBatch.firstProbes[member.Tag()] = &ycFirstProbe{started: make(chan struct{})}
+		}
+		testBatch.test(first, links, interval, force)
+		for _, member := range first {
+			select {
+			case <-testBatch.firstProbes[member.Tag()].started:
+			case <-ctx.Done():
+			}
+		}
+		testBatch.test(rest, links, interval, force)
+	} else {
+		testBatch.test(outbounds, links, interval, force)
+	}
 	b.Wait()
 	history.UpdateURLTestHistory(testBatch.stored, testBatch.deleted)
 	for _, outboundGroup := range testBatch.groups {
@@ -637,6 +654,7 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, links []string, interv
 	for _, detour := range outbounds {
 		tag := detour.Tag()
 		if b.checked[tag] {
+			b.markYCProbeStarted(tag)
 			continue
 		}
 		if b.testGroupMemberLx(detour, links, interval, force) { // lx: SPEC 168 — a member that is a group: one request through it, or the forced run of a urltest member; the two group cases below are not reached
@@ -646,7 +664,7 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, links []string, interv
 		case *URLTest:
 			b.checked[tag] = true
 			b.groups = append(b.groups, nested)
-			b.batch.Go(tag, func() (any, error) {
+			b.launchYCProbe(tag, func() (any, error) {
 				nestedResult, _ := nested.group.urlTest(b.ctx, force)
 				b.access.Lock()
 				maps.Copy(b.result, nestedResult)
@@ -663,10 +681,11 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, links []string, interv
 		default:
 			history := b.history.LoadURLTestHistory(tag)
 			if !force && history != nil && time.Since(history.Time) < interval {
+				b.markYCProbeStarted(tag)
 				continue
 			}
 			b.checked[tag] = true
-			b.batch.Go(tag, func() (any, error) {
+			b.launchYCProbe(tag, func() (any, error) {
 				testCtx, cancel := context.WithTimeout(b.ctx, C.TCPTimeout)
 				defer cancel()
 				testChan := make(chan urlTestResult, 1)
@@ -685,6 +704,7 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, links []string, interv
 						return nil, nil
 					}
 					b.logger.Debug("outbound ", tag, " unavailable: ", testResult.err)
+					b.recordYCUrgent(tag, 0, false)
 					probeFailedLx(b.ctx, tag) // lx: SPEC 019 — a round_robin batch keeps what its own probe erases
 					b.access.Lock()
 					b.deleted = append(b.deleted, tag)
@@ -698,6 +718,7 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, links []string, interv
 					}
 					b.result[tag] = testResult.delay
 					b.access.Unlock()
+					b.recordYCUrgent(tag, testResult.delay, true)
 					probeAliveLx(b.ctx, tag) // lx: SPEC 054 — an answer is proof of life; SPEC 019 — a node that answers fills a dead slot
 				}
 				return nil, nil

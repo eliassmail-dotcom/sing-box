@@ -342,6 +342,9 @@ func (g *URLTestGroup) testNodes(ctx context.Context, outbounds []adapter.Outbou
 	if len(g.priorityOutbounds) > 0 {
 		ctx = withSmartChildProbeLx(ctx)
 	}
+	// B105: scope early-switch evidence to this batch, not a nested run.
+	urgent := g.newYCUrgentBatch(outbounds)
+	ctx = withYCUrgentBatch(ctx, urgent)
 	batch := g.rrBatchBegin(outbounds)
 	defer g.rrBatchEnd(batch)
 	ctx = withProbeAlive(ctx, g.probeHook(batch))

@@ -130,7 +130,7 @@ func (b *urlTestBatch) testGroupMemberLx(detour adapter.Outbound, links []string
 	b.groups = append(b.groups, group)
 	if nested, isURLTest := detour.(*URLTest); isURLTest && nested.group != nil && !singleRequestLx(b.ctx) && (force || (smartChildProbeLx(b.ctx) && nested.group.hold)) {
 		// G2: the forced run reached a urltest member — its own forced run.
-		b.batch.Go(tag, func() (any, error) {
+		b.launchYCProbe(tag, func() (any, error) {
 			nestedResult, _ := nested.group.runLx(b.ctx, force)
 			b.access.Lock()
 			maps.Copy(b.result, nestedResult)
@@ -147,10 +147,11 @@ func (b *urlTestBatch) testGroupMemberLx(detour adapter.Outbound, links []string
 	before := RealTag(detour, N.NetworkTCP)
 	if !force && before != "" {
 		if history := b.history.LoadURLTestHistory(before); history != nil && time.Since(history.Time) < interval {
+			b.markYCProbeStarted(tag)
 			return true
 		}
 	}
-	b.batch.Go(tag, func() (any, error) {
+	b.launchYCProbe(tag, func() (any, error) {
 		testCtx, cancel := context.WithTimeout(b.ctx, C.TCPTimeout)
 		defer cancel()
 		testChan := make(chan urlTestResult, 1)
@@ -169,6 +170,7 @@ func (b *urlTestBatch) testGroupMemberLx(detour adapter.Outbound, links []string
 				return nil, nil
 			}
 			b.logger.Debug("outbound ", tag, " unavailable: ", testResult.err)
+			b.recordYCUrgent(before, 0, false)
 			probeFailedLx(b.ctx, before)
 			b.access.Lock()
 			b.deleted = append(b.deleted, before)
@@ -187,6 +189,7 @@ func (b *urlTestBatch) testGroupMemberLx(detour adapter.Outbound, links []string
 		}
 		b.result[leaf] = testResult.delay
 		b.access.Unlock()
+		b.recordYCUrgent(leaf, testResult.delay, true)
 		probeAliveLx(b.ctx, leaf)
 		return nil, nil
 	})
