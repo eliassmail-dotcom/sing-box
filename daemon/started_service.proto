@@ -58,6 +58,9 @@ service StartedService {
   rpc URLTestOutbound(URLTestOutboundRequest) returns (URLTestOutboundResponse) {}
   rpc GetRules(google.protobuf.Empty) returns (RuleList) {}
   rpc GetGroups(google.protobuf.Empty) returns (Groups) {}
+  rpc GetGroupSummaries(google.protobuf.Empty) returns (Groups) {}
+  rpc SubscribeGroupSummaries(google.protobuf.Empty) returns (stream Groups) {}
+  rpc GetGroup(GetGroupRequest) returns (Group) {}
   rpc GetOutbounds(google.protobuf.Empty) returns (OutboundList) {}
   rpc SubscribeDNSQueries(SubscribeDNSQueriesRequest) returns (stream DnsQueryEvent) {}
   rpc GetPool(GetPoolRequest) returns (PoolList) {}
@@ -152,6 +155,10 @@ message Groups {
   repeated Group group = 1;
 }
 
+message GetGroupRequest {
+  string tag = 1;
+}
+
 message Group {
   string tag = 1;
   string type = 2;
@@ -177,6 +184,18 @@ message Group {
   // Empty in the other modes and for a selector. lx: SPEC 168.
   string selected_udp = 8;
 
+  // B105: additive; old GetGroups/SubscribeGroups keep their full payload.
+  int32 items_total = 9;
+  int32 pool_size = 10;
+  int32 tolerance = 11;
+  bool hold = 12;
+  int64 interval_seconds = 13;
+  bool check_running = 14;
+  bool check_forced = 15;
+  bool check_urgent = 16;
+  int64 last_check_time = 17;
+  string last_switch_reason = 18;
+
   // lx:end lx_command
 }
 
@@ -198,6 +217,7 @@ message GroupItem {
   // 7 carried WG/AWG peers in rc.1 of SPEC 114; they moved to
   // GetWireGuardStatus → WireGuardEndpointStatus.peers.
   reserved 7;
+  int32 penalties = 8; // B105, effective decayed count in this group
 
   // lx:end lx_command
 }

@@ -245,6 +245,23 @@ func (c *CommandClient) GetGroups() (OutboundGroupIterator, error) {
 	})
 }
 
+// GetGroupSummaries requests the bounded preview without changing legacy clients.
+func (c *CommandClient) GetGroupSummaries() (OutboundGroupIterator, error) {
+	return callWithResult(c, func(ctx context.Context, client daemon.StartedServiceClient) (OutboundGroupIterator, error) {
+		groups, err := client.GetGroupSummaries(ctx, &emptypb.Empty{})
+		if err != nil { return nil, E.Cause(err,"get group summaries") }
+		return outboundGroupIteratorFromGRPC(groups),nil
+	})
+}
+
+func (c *CommandClient) GetGroup(tag string) (*OutboundGroup,error) {
+	return callWithResult(c, func(ctx context.Context, client daemon.StartedServiceClient) (*OutboundGroup,error) {
+		g,err := client.GetGroup(ctx,&daemon.GetGroupRequest{Tag:tag})
+		if err != nil { return nil,E.Cause(err,"get group") }
+		return outboundGroupIteratorFromGRPC(&daemon.Groups{Group:[]*daemon.Group{g}}).Next(),nil
+	})
+}
+
 // GetOutbounds returns a pull snapshot of the flat outbound/endpoint list — the same
 // data SubscribeOutbounds pushes. Needed alongside GetGroups because standalone outbounds
 // and endpoints (WG/AWG/Tailscale) appear only in this flat list, not in CommandGroup.

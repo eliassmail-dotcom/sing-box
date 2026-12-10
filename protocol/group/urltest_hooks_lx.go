@@ -60,6 +60,7 @@ type lxURLTestGroup struct {
 	cycleRefreshRunning        atomic.Bool
 	cycleVisited               map[string]bool // manual logical cycle, protected by updateAccess
 	selectionWriter            sync.Mutex // all writes; readers keep upstream atomic loads
+	lastSwitchReasonYC common.TypedValue[string]
 	passiveGuard               *lxPassiveGuard
 	priorityOutbounds          map[string]bool
 	secondaryPriorityOutbounds map[string]bool

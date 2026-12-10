@@ -535,6 +535,10 @@ func (s *StartedService) readStatus() *Status {
 }
 
 func (s *StartedService) SubscribeGroups(empty *emptypb.Empty, server grpc.ServerStreamingServer[Groups]) error {
+	return s.subscribeGroupsYC(server, false)
+}
+
+func (s *StartedService) subscribeGroupsYC(server grpc.ServerStreamingServer[Groups], summary bool) error {
 	err := s.waitForStarted(server.Context())
 	if err != nil {
 		return err
@@ -554,7 +558,7 @@ func (s *StartedService) SubscribeGroups(empty *emptypb.Empty, server grpc.Serve
 		s.serviceAccess.RLock()
 		var groups *Groups
 		if s.serviceStatus.Status == ServiceStatus_STARTED {
-			groups = s.readGroups()
+			groups = s.readGroupsYC(summary, "")
 		} else {
 			groups = &Groups{}
 		}
@@ -608,6 +612,10 @@ func (s *StartedService) SubscribeGroups(empty *emptypb.Empty, server grpc.Serve
 }
 
 func (s *StartedService) readGroups() *Groups {
+	return s.readGroupsYC(false, "")
+}
+
+func (s *StartedService) readGroupsYC(summary bool, only string) *Groups {
 	historyStorage := s.instance.urlTestHistoryStorage
 	boxService := s.instance
 	outbounds := boxService.outboundManager.Outbounds()
@@ -619,6 +627,9 @@ func (s *StartedService) readGroups() *Groups {
 	}
 	var gs Groups
 	for _, iGroup := range iGroups {
+		if only != "" && iGroup.Tag() != only {
+			continue
+		}
 		var g Group
 		g.Tag = iGroup.Tag()
 		g.Type = iGroup.Type()
@@ -644,7 +655,20 @@ func (s *StartedService) readGroups() *Groups {
 			}
 		}
 
-		for _, itemTag := range iGroup.All() {
+		all := iGroup.All()
+		g.ItemsTotal = int32(len(all))
+		if provider, ok := iGroup.(*group.URLTest); ok {
+			state := provider.ConnectionStatusYC()
+			g.PoolSize, g.Tolerance, g.Hold, g.IntervalSeconds = state.PoolSize, state.Tolerance, state.Hold, state.IntervalSeconds
+			if !summary {
+				g.CheckRunning, g.CheckForced, g.CheckUrgent = state.Running, state.Forced, state.Urgent
+				g.LastCheckTime, g.LastSwitchReason = state.LastCheckTime, state.LastSwitchReason
+			}
+		}
+		if summary {
+			all = groupPreviewYC(all, g.Selected, g.SelectedUdp)
+		}
+		for _, itemTag := range all {
 			itemOutbound, isLoaded := boxService.outboundManager.Outbound(itemTag)
 			if !isLoaded {
 				continue
@@ -656,6 +680,11 @@ func (s *StartedService) readGroups() *Groups {
 			if history := historyStorage.LoadURLTestHistory(group.RealTag(itemOutbound, N.NetworkTCP)); history != nil {
 				item.UrlTestTime = history.Time.Unix()
 				item.UrlTestDelay = int32(history.Delay)
+			}
+			if !summary {
+				if provider, ok := iGroup.(*group.URLTest); ok {
+					item.Penalties = provider.PenaltyForMemberYC(itemOutbound)
+				}
 			}
 			g.Items = append(g.Items, &item)
 		}

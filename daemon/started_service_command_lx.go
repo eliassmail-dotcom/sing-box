@@ -446,6 +446,37 @@ func (s *StartedService) GetGroups(ctx context.Context, empty *emptypb.Empty) (*
 	return groups, nil
 }
 
+// GetGroupSummaries and SubscribeGroupSummaries are opt-in lightweight RPCs.
+// The legacy full snapshot is unchanged; GetGroup reads one group's full details.
+func (s *StartedService) GetGroupSummaries(ctx context.Context, empty *emptypb.Empty) (*Groups, error) {
+	s.serviceAccess.RLock()
+	defer s.serviceAccess.RUnlock()
+	if s.serviceStatus.Status != ServiceStatus_STARTED {
+		return nil, status.Error(codes.FailedPrecondition, "service is not started")
+	}
+	return s.readGroupsYC(true, ""), nil
+}
+
+func (s *StartedService) SubscribeGroupSummaries(empty *emptypb.Empty, server grpc.ServerStreamingServer[Groups]) error {
+	return s.subscribeGroupsYC(server, true)
+}
+
+func (s *StartedService) GetGroup(ctx context.Context, request *GetGroupRequest) (*Group, error) {
+	if request == nil || request.Tag == "" {
+		return nil, status.Error(codes.InvalidArgument, "missing group tag")
+	}
+	s.serviceAccess.RLock()
+	defer s.serviceAccess.RUnlock()
+	if s.serviceStatus.Status != ServiceStatus_STARTED {
+		return nil, status.Error(codes.FailedPrecondition, "service is not started")
+	}
+	groups := s.readGroupsYC(false, request.Tag)
+	if len(groups.Group) != 1 {
+		return nil, status.Error(codes.NotFound, "group not found")
+	}
+	return groups.Group[0], nil
+}
+
 // GetOutbounds returns a pull snapshot of the flat outbound/endpoint list — the same
 // payload SubscribeOutbounds emits. Needed alongside GetGroups (SPEC 015 §3.4) because
 // SubscribeGroups covers only in-group nodes, whereas standalone outbounds and any

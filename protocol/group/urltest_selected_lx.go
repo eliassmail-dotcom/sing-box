@@ -31,6 +31,9 @@ func (g *URLTestGroup) selectedForNetworkLx(network string) adapter.Outbound {
 }
 
 func (g *URLTestGroup) setSelectionLx(network string, outbound adapter.Outbound) bool {
+	return g.setSelectionWithReasonYC(network,outbound,"selection")
+}
+func (g *URLTestGroup) setSelectionWithReasonYC(network string, outbound adapter.Outbound, reason string) bool {
 	g.selectionWriter.Lock()
 	defer g.selectionWriter.Unlock()
 	slot := g.selectionSlotLx(network)
@@ -38,6 +41,7 @@ func (g *URLTestGroup) setSelectionLx(network string, outbound adapter.Outbound)
 		return false
 	}
 	slot.Store(outbound)
+	g.lastSwitchReasonYC.Store(reason)
 	g.noteSelectionChange(network)
 	return true
 }
@@ -51,6 +55,9 @@ func (g *URLTestGroup) setSelectedUDPLx(outbound adapter.Outbound) {
 }
 
 func (g *URLTestGroup) updateSelectedLx(network string, expected, outbound adapter.Outbound, exists bool) (adapter.Outbound, bool) {
+	return g.updateSelectedWithReasonYC(network,expected,outbound,exists,"health-check")
+}
+func (g *URLTestGroup) updateSelectedWithReasonYC(network string, expected, outbound adapter.Outbound, exists bool, reason string) (adapter.Outbound, bool) {
 	g.selectionWriter.Lock()
 	defer g.selectionWriter.Unlock()
 	slot := g.selectionSlotLx(network)
@@ -65,6 +72,7 @@ func (g *URLTestGroup) updateSelectedLx(network string, expected, outbound adapt
 		return previous, false
 	}
 	slot.Store(outbound)
+	g.lastSwitchReasonYC.Store(reason)
 	g.noteSelectionChange(network)
 	return previous, true
 }

@@ -51,3 +51,13 @@ func (s *StartedService) GetRunningConfig(ctx context.Context, empty *emptypb.Em
 func (s *StartedService) GetURLViaOutbound(ctx context.Context, request *GetURLViaOutboundRequest) (*GetURLViaOutboundResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "GetURLViaOutbound is not included in this build, rebuild with -tags with_lx_command")
 }
+
+func (s *StartedService) GetGroupSummaries(ctx context.Context, empty *emptypb.Empty) (*Groups, error) {
+	return nil, status.Error(codes.Unimplemented, "GetGroupSummaries requires with_lx_command")
+}
+func (s *StartedService) SubscribeGroupSummaries(empty *emptypb.Empty, server grpc.ServerStreamingServer[Groups]) error {
+	return status.Error(codes.Unimplemented, "SubscribeGroupSummaries requires with_lx_command")
+}
+func (s *StartedService) GetGroup(ctx context.Context, request *GetGroupRequest) (*Group, error) {
+	return nil, status.Error(codes.Unimplemented, "GetGroup requires with_lx_command")
+}

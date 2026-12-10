@@ -41,6 +41,8 @@ type runGate struct {
 	// lastForcedResult its result.
 	lastForcedEnd    int64
 	lastForcedResult map[string]uint16
+	lastEndYC time.Time
+	urgentYC bool
 }
 
 // runLx is the entry of every run of the group asked for from outside: the
@@ -78,6 +80,8 @@ func (g *URLTestGroup) runLx(ctx context.Context, force bool) (map[string]uint16
 		return maps.Clone(result), nil
 	}
 	gate.running, gate.forced, gate.done = true, force, make(chan struct{})
+	gate.urgentYC = false
+	countRun := (force || !g.tickTooSoon()) && !g.checking.Load()
 	gate.access.Unlock()
 
 	result, err := g.urlTest(ctx, force)
@@ -87,7 +91,10 @@ func (g *URLTestGroup) runLx(ctx context.Context, force bool) (map[string]uint16
 		gate.lastForcedEnd = rrClock(time.Now())
 		gate.lastForcedResult = maps.Clone(result)
 	}
-	gate.running = false
+	if countRun && err == nil && ctx.Err() == nil && g.ctx.Err() == nil {
+		gate.lastEndYC = time.Now()
+	}
+	gate.running, gate.forced, gate.urgentYC = false, false, false
 	close(gate.done)
 	gate.access.Unlock()
 	return result, err

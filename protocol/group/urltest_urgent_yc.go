@@ -168,13 +168,16 @@ func (b *ycUrgentBatch) record(leaf string, delay uint16, alive bool) {
 				continue
 			}
 		}
-		previous, applied := g.updateSelectedLx(network, current, best, true)
+		previous, applied := g.updateSelectedWithReasonYC(network, current, best, true, "urgent-probe")
 		if applied {
 			changed, interrupt = true, interrupt || previous != nil
 			g.logger.Info("urltest: ", g.groupTag, " urgent switch (", network, ") to ", best.Tag())
 		}
 	}
 	if changed {
+		g.runs.access.Lock()
+		g.runs.urgentYC = g.runs.running
+		g.runs.access.Unlock()
 		if interrupt && g.interruptGroup != nil {
 			g.interruptGroup.Interrupt(g.interruptExternalConnections)
 		}
