@@ -1,0 +1,40 @@
+name: B105 connection regression preflight
+on:
+  push:
+    branches: [build/b105-connections-preflight]
+    paths: ['.github/workflows/b105-connections-preflight.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: yc-b105-preflight
+  cancel-in-progress: false
+env:
+  SOURCE_SHA: 3d7c25a1dc2fa3281e1c76001253125dd82b43d4
+  GOFLAGS: '-mod=readonly'
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Native regression using production tags
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git merge-base 3f7e6d563fa7e7b45e63a7aff29ba51a9657a9ae HEAD)" = 3f7e6d563fa7e7b45e63a7aff29ba51a9657a9ae
+          tags="$(sed -n 's/^LX_TAGS ?= //p' Makefile.lx)"
+          test -n "$tags"
+          go test -race -count=1 -timeout=15m -ldflags '-checklinkname=0' -tags "$tags" ./protocol/group/... ./route/... ./daemon/... ./experimental/libbox/... ./dns/... ./protocol/tailscale/...
+          go test -race -count=20 -timeout=10m -ldflags '-checklinkname=0' -tags "$tags" ./protocol/group/ -run '^TestRRCov_fillKeepsTheSlotOfAnAnswerOfTheBatch$'
+          git diff --exit-code
