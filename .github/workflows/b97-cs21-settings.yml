@@ -1,17 +1,20 @@
-name: YC B104 SRS memory and stability delivery
+name: YC B105 connections and diagnostics delivery
 on:
   push:
-    branches: [build/b104-stability]
+    branches: [build/b105-connections]
     paths: ['.github/workflows/b97-cs21-settings.yml']
   workflow_dispatch:
 concurrency:
-  group: yc-b104-stability
+  group: yc-b105-connections
   cancel-in-progress: true
 permissions:
   contents: read
   actions: read
 env:
-  APPLE_SHA: 1fa842b7beac97e2d56479939bfa3b69a041bcfd
+  APPLE_SHA: 29597570595263700a1fd46d50ec05f044842a39
+  B105_PREFLIGHT_RUN: '48501051029'
+  B105_PREFLIGHT_SHA: 58e4ced8dbec487c2dd304a59e6a716b6525ae5e
+  B105_REVIEWED_SOURCE: d47b64093f4ef2ad43860a398a7208ecb5a1d640
   CORE_FRAMEWORK_RUN: ${{ github.run_id }}
   B104_CORE_SHA: 3f7e6d563fa7e7b45e63a7aff29ba51a9657a9ae
   SYNC_SHA: 2c44f48f4f519489526f0c5d77923b28ffeff44a
@@ -29,6 +32,7 @@ jobs:
     outputs:
       core_sha: ${{ steps.pin.outputs.sha }}
       security_sha: ${{ steps.security.outputs.sha }}
+      b105_sha: ${{ steps.b105.outputs.sha }}
     steps:
       - name: Require exact successful LX47 integration and source materialization
         id: pin
@@ -65,6 +69,19 @@ jobs:
           set -euo pipefail
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/prepared/yc-b104-verified-run-48488309827" --jq .object.sha)" = "$B104_CORE_SHA"
           gh api "repos/$GITHUB_REPOSITORY/compare/9f99a5fba879ae58225ba8e3247237ee43b650a8...$B104_CORE_SHA" | jq -e '.status == "ahead" and .behind_by == 0 and .ahead_by == 4'
+
+      - name: Require exact successful B105 connection preflight
+        id: b105
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$B105_PREFLIGHT_RUN" --jq .head_sha)" = "$B105_PREFLIGHT_SHA"
+          gh run watch "$B105_PREFLIGHT_RUN" --repo "$GITHUB_REPOSITORY" --exit-status --interval 20
+          sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/prepared/yc-b105-verified-run-$B105_PREFLIGHT_RUN" --jq .object.sha)"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha" --jq '.parents[0].sha')" = "$B105_REVIEWED_SOURCE"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
   verify-settings:
     runs-on: ubuntu-latest
@@ -115,6 +132,7 @@ jobs:
       GOTOOLCHAIN: local
       CORE_SOURCE_SHA: ${{ needs.verify-core.outputs.core_sha }}
       SECURITY_SOURCE_SHA: ${{ needs.verify-core.outputs.security_sha }}
+      B105_CORE_SHA: ${{ needs.verify-core.outputs.b105_sha }}
       CORE_GATE: 92c0d3ad4a7cfea0ef96f53cc7e0a7e77a886536
       CORE_TREE: a078a680649b5f33b3839c05a4e0f489781ffc87
       CORE_RECIPE: 50244466380951e8dedd1f8c892771a220e1ad91
@@ -334,6 +352,21 @@ jobs:
           for module in sing-tun wireguard-go utls gvisor; do
             test "$(git ls-tree HEAD submodules/$module | awk '{print $3}')" = "$(git ls-tree "$B104_CORE_SHA" submodules/$module | awk '{print $3}')"
           done
+      - name: Apply exact B105 connections delta on verified B104 Apple tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin "refs/heads/prepared/yc-b105-verified-run-$B105_PREFLIGHT_RUN"
+          test "$(git rev-parse FETCH_HEAD)" = "$B105_CORE_SHA"
+          test "$(git merge-base "$B104_CORE_SHA" "$B105_CORE_SHA")" = "$B104_CORE_SHA"
+          git diff --binary --full-index "$B104_CORE_SHA" "$B105_CORE_SHA" -- . > "$RUNNER_TEMP/b105.patch"
+          test -s "$RUNNER_TEMP/b105.patch"
+          git apply --3way --index "$RUNNER_TEMP/b105.patch" || { git status --short; git diff --cc; exit 1; }
+          test -z "$(git ls-files -u)"
+          git diff --cached --check
+          git -c user.name=ci -c user.email=ci@localhost commit -qm 'Apply B105 connection and additive RPC changes'
+          git tag -f v1.14.8-xv-b105
+          git rev-parse HEAD^{tree} > "$RUNNER_TEMP/ios-core-tree.txt"
       - name: Derive production Apple tags and compile
         shell: bash
         env:
@@ -389,6 +422,15 @@ jobs:
           go test -race -count=1 -timeout=10m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./common/ipset/... ./common/srs/... ./transport/v2raygrpclite/...
           go test -race -count=20 -timeout=5m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./transport/v2raygrpclite/ -run '^TestFailedDialUnblocksPendingWrite$'
           git diff --exit-code
+      - name: B105 connection regression stress
+        shell: bash
+        env:
+          GOFLAGS: -mod=readonly
+        run: |
+          set -euo pipefail
+          go test -race -count=20 -timeout=10m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./protocol/group/ -run '^(TestB105|TestRRCov_fillKeepsTheSlotOfAnAnswerOfTheBatch)'
+          go test -race -count=1 -timeout=5m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./daemon/ -run '^TestB105'
+          git diff --exit-code
       - name: Benchmark rule match counters
         shell: bash
         run: |
@@ -406,11 +448,11 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent Libbox.xcframework dist/Libbox.xcframework.zip
           cp "$RUNNER_TEMP/ios-core-tree.txt" dist/
           printf '%s\n' "$SYNC_SHA" > dist/upstream-sync-commit.txt
-          printf '%s\n' "$B104_CORE_SHA" > dist/core-source-commit.txt
+          printf '%s\n' "$B105_CORE_SHA" > dist/core-source-commit.txt
           (cd dist && shasum -a 256 Libbox.xcframework.zip > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: b104-stability-ios-libbox
+          name: b105-connections-ios-libbox
           path: dist/
           if-no-files-found: error
           retention-days: 7
@@ -419,6 +461,7 @@ jobs:
     env:
       CORE_SOURCE_SHA: ${{ needs.verify-core.outputs.core_sha }}
       SECURITY_SOURCE_SHA: ${{ needs.verify-core.outputs.security_sha }}
+      B105_CORE_SHA: ${{ needs.verify-core.outputs.b105_sha }}
     runs-on: xcode-27
     timeout-minutes: 85
     steps:
@@ -535,10 +578,10 @@ jobs:
                   assert blob==expected,(target,item['filename'],blob)
                   print(target, item['filename'], '1024x1024 opaque PNG verified')
           PY
-      - name: Download freshly tested B104 Libbox
+      - name: Download freshly tested B105 Libbox
         uses: actions/download-artifact@v4
         with:
-          name: b104-stability-ios-libbox
+          name: b105-connections-ios-libbox
           path: framework
       - name: Verify framework and source provenance
         run: |
@@ -546,7 +589,7 @@ jobs:
           cd framework
           shasum -a 256 -c SHA256SUMS
           test "$(cat upstream-sync-commit.txt)" = "$SYNC_SHA"
-          test "$(cat core-source-commit.txt)" = "$B104_CORE_SHA"
+          test "$(cat core-source-commit.txt)" = "$B105_CORE_SHA"
           grep -Ex "[0-9a-f]{40}" ios-core-tree.txt
           echo "CORE_TREE=$(cat ios-core-tree.txt)" >> "$GITHUB_ENV"
           ditto -x -k Libbox.xcframework.zip ../apple/
@@ -554,7 +597,7 @@ jobs:
           test -s ../apple/Libbox.xcframework/ios-arm64-simulator/Libbox.framework/Libbox
           mkdir -p ../apple/build
           zip -q -r ../apple/build/verified-ios-libbox.zip .
-      - name: Prepare b104 from the verified packaging recipe
+      - name: Prepare b105 from the verified packaging recipe
         working-directory: apple
         run: |
           set -euo pipefail
@@ -564,15 +607,15 @@ jobs:
           s=p.read_text()
           old='CURRENT_PROJECT_VERSION = 51;'
           assert s.count(old)>=10
-          p.write_text(s.replace(old,'CURRENT_PROJECT_VERSION = 104;'))
+          p.write_text(s.replace(old,'CURRENT_PROJECT_VERSION = 105;'))
           p=Path('scripts/build_b51_ios.sh')
           s=p.read_text()
           assert s.count('build=51')==1 and s.count('--build 51')==2
-          s=s.replace('build=51','build=104').replace('--build 51','--build 104')
-          s=s.replace('SFI-b51-LX37-','SFI-b104-1.14.8-XV-stability-').replace('b51-signing-tools.zip','b104-signing-tools.zip')
+          s=s.replace('build=51','build=105').replace('--build 51','--build 105')
+          s=s.replace('SFI-b51-LX37-','SFI-b105-1.14.8-XV-connections-').replace('b51-signing-tools.zip','b105-signing-tools.zip')
           s=s.replace("'VPNStartupWaitPolicyTests']", "'VPNStartupWaitPolicyTests', 'LocalGeneratorEngineTests', 'IOSOTAUpdateTests', 'TUNSettingsReuseTests', 'CS01CatalogTests', 'VPNFieldRegressionTests', 'CS011ArchitectureTests', 'XVEdgeSwipePolicyTests', 'VPNLifecycleStage2Tests', 'CS012FoundationTests']")
           assert s.count('coreVersion="LX.37"')==1
-          s=s.replace('coreVersion="LX.37"', 'coreVersion="1.14.8-xv-b104", coreFrameworkRun=int(os.environ["CORE_FRAMEWORK_RUN"]), upstreamSyncCommit=os.environ["SYNC_SHA"], b54CoreCommit=os.environ["B54_CORE_SHA"], localGeneratorVersion="2.0.0+cs2-b103", localGeneratorSource=os.environ["LOCAL_GENERATOR_SHA"]')
+          s=s.replace('coreVersion="LX.37"', 'coreVersion="1.14.8-xv-b105", coreFrameworkRun=int(os.environ["CORE_FRAMEWORK_RUN"]), upstreamSyncCommit=os.environ["SYNC_SHA"], b54CoreCommit=os.environ["B54_CORE_SHA"], localGeneratorVersion="2.0.0+cs2-b103", localGeneratorSource=os.environ["LOCAL_GENERATOR_SHA"]')
           # Reuse the proven recipe; split the native gates and packaging.
           summary = s.index('xcrun xcresulttool get test-results summary')
           archive = s.index('xcodebuild archive -quiet', summary)
@@ -616,7 +659,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: b104-stability-xctest
+          name: b105-connections-xctest
           path: |
             apple/build/B51.xcresult
             apple/build/CI-*.xcresult
@@ -638,14 +681,14 @@ jobs:
           python3 - <<'PY'
           import zipfile, plistlib
           from pathlib import Path
-          for ipa in Path('build').glob('SFI-b104-*.ipa'):
+          for ipa in Path('build').glob('SFI-b105-*.ipa'):
               with zipfile.ZipFile(ipa) as z:
                   bundles = [p for p in z.namelist() if p.startswith('Payload/') and (p.endswith('.app/Info.plist') or p.endswith('.appex/Info.plist'))]
                   assert any(p.count('/')==2 and p.endswith('.app/Info.plist') for p in bundles), ipa
                   for p in bundles:
                       info = plistlib.loads(z.read(p))
-                      assert str(info.get('CFBundleVersion')) == '104', (ipa.name, p, info.get('CFBundleVersion'))
-                  print(ipa.name, 'all', len(bundles), 'app/extension build numbers verified: 104')
+                      assert str(info.get('CFBundleVersion')) == '105', (ipa.name, p, info.get('CFBundleVersion'))
+                  print(ipa.name, 'all', len(bundles), 'app/extension build numbers verified: 105')
                   found = []
                   for p in z.namelist():
                       if '/PlugIns/' not in p or not p.endswith('.appex/Info.plist'):
@@ -659,16 +702,16 @@ jobs:
                       found.append(executable)
                   assert len(found) == 1, (ipa, found)
                   print(ipa, found[0], 'First-Light marker linked')
-          assert len(list(Path('build').glob('SFI-b104-*.ipa'))) == 2
+          assert len(list(Path('build').glob('SFI-b105-*.ipa'))) == 2
           PY
       - name: Upload verified IPA
         uses: actions/upload-artifact@v4
         with:
-          name: b104-stability-candidate
+          name: b105-connections-candidate
           path: |
-            apple/build/SFI-b104-1.14.8-XV-stability-unsigned.ipa
-            apple/build/SFI-b104-1.14.8-XV-stability-portable.ipa
-            apple/build/b104-signing-tools.zip
+            apple/build/SFI-b105-1.14.8-XV-connections-unsigned.ipa
+            apple/build/SFI-b105-1.14.8-XV-connections-portable.ipa
+            apple/build/b105-signing-tools.zip
             apple/build/verified-ios-libbox.zip
             apple/build/SHA256SUMS
           if-no-files-found: error
@@ -679,6 +722,7 @@ jobs:
     env:
       CORE_SOURCE_SHA: ${{ needs.verify-core.outputs.core_sha }}
       SECURITY_SOURCE_SHA: ${{ needs.verify-core.outputs.security_sha }}
+      B105_CORE_SHA: ${{ needs.verify-core.outputs.b105_sha }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -686,16 +730,16 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: b104-stability-candidate
+          name: b105-connections-candidate
       - name: Publish verified candidate
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           sha256sum -c SHA256SUMS
-          gh release create "candidate-ios-b104-stability-run-$GITHUB_RUN_ID" \
-            SFI-b104-1.14.8-XV-stability-unsigned.ipa SFI-b104-1.14.8-XV-stability-portable.ipa \
-            b104-signing-tools.zip verified-ios-libbox.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --prerelease --title "SFI b104 — SRS memory and stability" \
-            --notes "B104 stability candidate: exact B103 Apple source and compiler retained; B102 reconstructed Apple tree plus pinned B104 SRS mmap and grpclite fixes, all core and 275 native gates required. Apple $APPLE_SHA; B104 source $B104_CORE_SHA; B102 source $SECURITY_SOURCE_SHA. No URLTest or group API migration."
+          gh release create "candidate-ios-b105-connections-run-$GITHUB_RUN_ID" \
+            SFI-b105-1.14.8-XV-connections-unsigned.ipa SFI-b105-1.14.8-XV-connections-portable.ipa \
+            b105-signing-tools.zip verified-ios-libbox.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --title "SFI b105 — intelligent connection management" \
+            --notes "B105 connections candidate: verified B104 Apple reconstruction plus B105 exact connection delta and additive group RPC; 275 native gates required. Apple $APPLE_SHA; B105 source $B105_CORE_SHA; B104 source $B104_CORE_SHA. Local generator remains unchanged."
       # Personal delivery is requested separately only after this exact candidate is accepted.
