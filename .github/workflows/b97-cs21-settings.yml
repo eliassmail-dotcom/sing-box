@@ -368,31 +368,7 @@ jobs:
         run: |
           set -euo pipefail
           go test -race -count=1 -timeout=10m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./common/ipset/... ./common/srs/... ./transport/v2raygrpclite/...
-          go test -race -count=20 -timeout=5m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./transport/v2raygrpclite/ -run '^TestFailedDialUnblocksPendingWrite
-        shell: bash
-        run: |
-          go test -run '^$' -bench Rule -benchmem -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./route/ ./dns/
-      - name: Build device and simulator Libbox
-        shell: bash
-        run: |
-          set -euo pipefail
-          .github/patch_go_for_ios.sh
-          make lib_install
-          export PATH="$PATH:$(go env GOPATH)/bin"
-          go run ./cmd/internal/build_libbox -target apple -platform ios/arm64,iossimulator/arm64
-          test -s Libbox.xcframework/ios-arm64/Libbox.framework/Libbox
-          mkdir -p dist
-          ditto -c -k --sequesterRsrc --keepParent Libbox.xcframework dist/Libbox.xcframework.zip
-          cp "$RUNNER_TEMP/ios-core-tree.txt" dist/
-          printf '%s\n' "$SYNC_SHA" > dist/upstream-sync-commit.txt
-          printf '%s\n' "$B104_CORE_SHA" > dist/core-source-commit.txt
-          (cd dist && shasum -a 256 Libbox.xcframework.zip > SHA256SUMS)
-      - uses: actions/upload-artifact@v4
-        with:
-          name: b104-stability-ios-libbox
-          path: dist/
-          if-no-files-found: error
-          retention-days: 7
+          go test -race -count=20 -timeout=5m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./transport/v2raygrpclite/ -run '^TestFailedDialUnblocksPendingWrite$'
           git diff --exit-code
       - name: Benchmark rule match counters
         shell: bash
@@ -411,7 +387,7 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent Libbox.xcframework dist/Libbox.xcframework.zip
           cp "$RUNNER_TEMP/ios-core-tree.txt" dist/
           printf '%s\n' "$SYNC_SHA" > dist/upstream-sync-commit.txt
-          printf '%s\n' "$SECURITY_SOURCE_SHA" > dist/core-source-commit.txt
+          printf '%s\n' "$B104_CORE_SHA" > dist/core-source-commit.txt
           (cd dist && shasum -a 256 Libbox.xcframework.zip > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
