@@ -26,6 +26,10 @@ import (
 // SPEC 054 proof of life, the SPEC 138 proof of the path (rrRunAnswer), and the
 // SPEC 019 fill of a dead slot.
 func (g *URLTestGroup) onProbeAliveLx(tag string) {
+	g.onProbeAliveBatchLx(nil, tag)
+}
+
+func (g *URLTestGroup) onProbeAliveBatchLx(batch *rrBatch, tag string) {
 	g.penaltyReset(tag)
 	if g.balancer != nil {
 		g.balancer.rrRunAnswered() // SPEC 019 — the first answer of the scheduled run lifts, before the fill looks at the quarantine
@@ -33,7 +37,7 @@ func (g *URLTestGroup) onProbeAliveLx(tag string) {
 	if g.balancer != nil && g.balancer.rr != nil {
 		g.balancer.rr.rrRunAnswer(tag)
 	}
-	g.rrFillOnAlive(tag)
+	g.rrFillOnAliveBatchLx(batch, tag)
 }
 
 // rrFillOnAlive puts the group member tag, which has just answered its probe, into
@@ -41,6 +45,10 @@ func (g *URLTestGroup) onProbeAliveLx(tag string) {
 // node struck out while the scheduled run runs takes no slot of that run (§5); the
 // slot of an unverified node is not given away.
 func (g *URLTestGroup) rrFillOnAlive(tag string) {
+	g.rrFillOnAliveBatchLx(nil, tag)
+}
+
+func (g *URLTestGroup) rrFillOnAliveBatchLx(batch *rrBatch, tag string) {
 	b := g.balancer
 	if b == nil || g.ctx.Err() != nil || b.isQuarantined(tag) || b.rrStruckInScheduledRun(tag) {
 		return
@@ -61,9 +69,11 @@ func (g *URLTestGroup) rrFillOnAlive(tag string) {
 	}
 	for _, entry := range slots {
 		if entry.tag != "" {
-			node, loaded := g.outbound.Outbound(entry.tag)
-			if loaded && g.history.LoadURLTestHistory(RealTag(node, N.NetworkTCP)) != nil {
-				continue // a live slot stays as it is
+			if node, loaded := g.outbound.Outbound(entry.tag); loaded {
+				leaf := RealTag(node, N.NetworkTCP)
+				if g.history.LoadURLTestHistory(leaf) != nil || batch.leafAnswered(leaf) {
+					continue // a successful probe in this batch is live before history commits
+				}
 			}
 			if g.rrUnverified(entry.tag) {
 				continue // the run probes its node with a control first (rrReprobePool, rebuildPool)

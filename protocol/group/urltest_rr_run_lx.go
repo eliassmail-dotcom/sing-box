@@ -170,6 +170,27 @@ type rrBatch struct {
 	answered atomic.Bool
 	access   sync.Mutex
 	erased   map[string]*adapter.URLTestHistory // leaf → the history a failed probe of the batch erased
+	alive    map[string]struct{}                // live leaves before batch history commit
+}
+
+func (batch *rrBatch) answer(leaf string) {
+	batch.answered.Store(true)
+	batch.access.Lock()
+	if batch.alive == nil {
+		batch.alive = make(map[string]struct{})
+	}
+	batch.alive[leaf] = struct{}{}
+	batch.access.Unlock()
+}
+
+func (batch *rrBatch) leafAnswered(leaf string) bool {
+	if batch == nil {
+		return false
+	}
+	batch.access.Lock()
+	defer batch.access.Unlock()
+	_, answered := batch.alive[leaf]
+	return answered
 }
 
 // rrBatchBegin takes the leaves of the members a batch probes; nil outside
@@ -240,8 +261,8 @@ func (g *URLTestGroup) probeHook(batch *rrBatch) func(tag string) {
 		return g.onProbeAliveLx
 	}
 	return func(tag string) {
-		batch.answered.Store(true)
-		g.onProbeAliveLx(tag)
+		batch.answer(tag)
+		g.onProbeAliveBatchLx(batch, tag)
 	}
 }
 
