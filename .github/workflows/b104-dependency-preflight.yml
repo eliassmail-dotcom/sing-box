@@ -1,0 +1,78 @@
+name: B104 dependency and source preflight
+on:
+  push:
+    branches: [build/b104-dependency-preflight]
+    paths: ['.github/workflows/b104-dependency-preflight.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: yc-b104-dependency-preflight
+  cancel-in-progress: false
+env:
+  SOURCE_SHA: 2b307687eeed7b59a64df633510425313a9c8878
+  SING_PIN: v0.9.7-0.20261206004715-1e0994041b1a
+  GOSUMDB: sum.golang.org
+  GOPROXY: https://proxy.golang.org
+  GOWORK: 'off'
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          fetch-depth: 0
+          submodules: recursive
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Materialize exact checksum verified dependency
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          mkdir -p "$RUNNER_TEMP/sing-checksum"
+          cd "$RUNNER_TEMP/sing-checksum"
+          go mod init example.invalid/b104-checksum
+          go mod download -json "github.com/sagernet/sing@$SING_PIN" > "$RUNNER_TEMP/sing.json"
+          jq -e --arg v "$SING_PIN" '.Version == $v and (.Sum | startswith("h1:")) and (.GoModSum | startswith("h1:"))' "$RUNNER_TEMP/sing.json"
+          cd "$GITHUB_WORKSPACE"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          j=json.loads((Path(os.environ['RUNNER_TEMP'])/'sing.json').read_text())
+          pin=os.environ['SING_PIN']
+          assert j['Version']==pin
+          for p in (Path('go.sum'),Path('test/go.sum')):
+              values={tuple(s.split()[:2]):s.split()[2] for s in p.read_text().splitlines() if s.strip()}
+              for v,h in ((pin,j['Sum']),(pin+'/go.mod',j['GoModSum'])):
+                  k=('github.com/sagernet/sing',v)
+                  assert k not in values or values[k]==h
+                  values[k]=h
+              p.write_text(''.join(f'{m} {v} {h}\n' for (m,v),h in sorted(values.items())))
+          PY
+          git add go.sum test/go.sum
+          git diff --cached --check
+          git -c user.name=ci -c user.email=ci@localhost commit -m 'B104: materialize checksum-verified minimal sing mmap dependency'
+      - name: Compile and run SRS and gRPC regressions
+        shell: bash
+        env:
+          GOFLAGS: -mod=readonly
+        run: |
+          set -euo pipefail
+          tags="$(sed -n 's/^LX_TAGS ?= //p' Makefile.lx)"
+          test -n "$tags"
+          test -z "$(gofmt -l common/ipset/set.go common/srs/inspect_lx.go common/srs/inspect_domain_lx.go common/srs/inspect_lx_test.go transport/v2raygrpclite/client_failed_dial_yc_test.go)"
+          go test -race -count=1 -timeout=15m -ldflags '-checklinkname=0' -tags "$tags" ./common/ipset/... ./common/srs/... ./route/... ./transport/v2raygrpclite/... ./transport/v2rayxhttp/... ./common/lxsniffguard/... ./dns/...
+          go test -race -count=20 -timeout=5m -ldflags '-checklinkname=0' -tags "$tags" ./transport/v2raygrpclite/ -run '^TestFailedDialUnblocksPendingWrite$'
+          git diff --exit-code
+      - name: Publish only verified immutable core source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$SOURCE_SHA"
+          git push origin "HEAD:refs/heads/prepared/yc-b104-verified-run-$GITHUB_RUN_ID"
+          git rev-parse HEAD
