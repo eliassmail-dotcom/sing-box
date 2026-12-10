@@ -422,3 +422,4 @@ jobs:
       # Personal delivery is requested separately only after this exact candidate is accepted.
 # Retry B106 after xcode-27 runner did not allocate; source and test gates unchanged.
 # Second B106 runner allocation retry; source and mandatory tests unchanged.
+# Third B106 runner allocation retry; source and mandatory tests unchanged.
