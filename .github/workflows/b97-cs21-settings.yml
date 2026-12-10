@@ -441,3 +441,4 @@ jobs:
 # B106 runner allocation retry 44; immutable source and all test gates unchanged.
 # Retry B106 queued Apple runner, attempt 45; source and mandatory tests unchanged.
 # Retry B106 queued Apple runner, attempt 46; source and mandatory tests unchanged.
+# Retry B106 queued Apple runner, attempt 47; source and mandatory tests unchanged.
