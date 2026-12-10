@@ -52,18 +52,18 @@ type OutboundGroup struct {
 	IsExpand   bool
 	// lx: SPEC 168 — the node UDP goes through in a urltest group of mode: fastest,
 	// set only when it differs from Selected.
-	SelectedUDP string
-	ItemsTotal int32
-	PoolSize int32
-	Tolerance int32
-	Hold bool
-	IntervalSeconds int64
-	CheckRunning bool
-	CheckForced bool
-	CheckUrgent bool
-	LastCheckTime int64
+	SelectedUDP      string
+	ItemsTotal       int32
+	PoolSize         int32
+	Tolerance        int32
+	Hold             bool
+	IntervalSeconds  int64
+	CheckRunning     bool
+	CheckForced      bool
+	CheckUrgent      bool
+	LastCheckTime    int64
 	LastSwitchReason string
-	itemList    []*OutboundGroupItem
+	itemList         []*OutboundGroupItem
 }
 
 func (g *OutboundGroup) GetItems() OutboundGroupItemIterator {
@@ -80,7 +80,7 @@ type OutboundGroupItem struct {
 	Type         string
 	URLTestTime  int64
 	URLTestDelay int32
-	Penalties int32
+	Penalties    int32
 	// lx:begin lx_command
 	// SPEC 097: WG/AWG endpoint state and seconds since its last dial; empty /
 	// 0 for other outbounds and outside GetOutbounds.
@@ -404,9 +404,9 @@ func outboundGroupIteratorFromGRPC(groups *daemon.Groups) OutboundGroupIterator 
 			Selected:    g.Selected,
 			IsExpand:    g.IsExpand,
 			SelectedUDP: g.SelectedUdp, // lx: SPEC 168
-			ItemsTotal: g.ItemsTotal, PoolSize:g.PoolSize, Tolerance:g.Tolerance, Hold:g.Hold,
-			IntervalSeconds:g.IntervalSeconds, CheckRunning:g.CheckRunning, CheckForced:g.CheckForced,
-			CheckUrgent:g.CheckUrgent, LastCheckTime:g.LastCheckTime, LastSwitchReason:g.LastSwitchReason,
+			ItemsTotal:  g.ItemsTotal, PoolSize: g.PoolSize, Tolerance: g.Tolerance, Hold: g.Hold,
+			IntervalSeconds: g.IntervalSeconds, CheckRunning: g.CheckRunning, CheckForced: g.CheckForced,
+			CheckUrgent: g.CheckUrgent, LastCheckTime: g.LastCheckTime, LastSwitchReason: g.LastSwitchReason,
 		}
 		for _, item := range g.Items {
 			libboxGroup.itemList = append(libboxGroup.itemList, &OutboundGroupItem{
@@ -414,7 +414,7 @@ func outboundGroupIteratorFromGRPC(groups *daemon.Groups) OutboundGroupIterator 
 				Type:         item.Type,
 				URLTestTime:  item.UrlTestTime,
 				URLTestDelay: item.UrlTestDelay,
-				Penalties: item.Penalties,
+				Penalties:    item.Penalties,
 			})
 		}
 		libboxGroups = append(libboxGroups, libboxGroup)

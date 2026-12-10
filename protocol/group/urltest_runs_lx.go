@@ -41,8 +41,8 @@ type runGate struct {
 	// lastForcedResult its result.
 	lastForcedEnd    int64
 	lastForcedResult map[string]uint16
-	lastEndYC time.Time
-	urgentYC bool
+	lastEndYC        time.Time
+	urgentYC         bool
 }
 
 // runLx is the entry of every run of the group asked for from outside: the

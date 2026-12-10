@@ -35,7 +35,7 @@ import (
 // lxURLTest is the lx state of URLTest, embedded by value: a zero URLTest (tests)
 // is a least_test group with no nil checks needed.
 type lxURLTest struct {
-	degradationDetection bool // xv: optional SPEC 126 for hold only
+	degradationDetection       bool      // xv: optional SPEC 126 for hold only
 	balancer                   *balancer // SPEC 019 — nil outside the balancer mode
 	hold                       bool      // SPEC 116 — the fastest node is held until it fails (tolerance: false)
 	ordered                    bool      // SPEC 168 — failover: the first live member in the order of the list
@@ -49,7 +49,7 @@ type lxURLTest struct {
 
 // lxURLTestGroup is the lx state of URLTestGroup, embedded by value for the same reason.
 type lxURLTestGroup struct {
-	degradationDetection bool // xv: optional SPEC 126 for hold only
+	degradationDetection       bool // xv: optional SPEC 126 for hold only
 	hold                       bool // fastest with tolerance:false; also used by policy test fixtures
 	links                      []string
 	tolerancePercent           uint8
@@ -59,8 +59,8 @@ type lxURLTestGroup struct {
 	manualHold                 atomic.Pointer[lxManualHold]
 	cycleRefreshRunning        atomic.Bool
 	cycleVisited               map[string]bool // manual logical cycle, protected by updateAccess
-	selectionWriter            sync.Mutex // all writes; readers keep upstream atomic loads
-	lastSwitchReasonYC common.TypedValue[string]
+	selectionWriter            sync.Mutex      // all writes; readers keep upstream atomic loads
+	lastSwitchReasonYC         common.TypedValue[string]
 	passiveGuard               *lxPassiveGuard
 	priorityOutbounds          map[string]bool
 	secondaryPriorityOutbounds map[string]bool

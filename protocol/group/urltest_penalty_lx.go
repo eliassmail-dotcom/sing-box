@@ -111,53 +111,62 @@ func (g *URLTestGroup) pathDead(node adapter.Outbound, err error) bool {
 const ycPenaltyMax int64 = 12
 
 type ycPenaltyBook struct {
-	mu sync.Mutex
+	mu      sync.Mutex
 	entries map[string]ycPenaltyEntry
 }
 type ycPenaltyEntry struct {
 	count int64
-	last time.Time
+	last  time.Time
 }
+
 func (e ycPenaltyEntry) value(now time.Time, interval time.Duration) int64 {
 	if e.count == 0 || interval <= 0 {
 		return e.count
 	}
-	periods := now.Sub(e.last)/interval
-	if periods <= 0 { return e.count }
-	if periods >= 63 { return 0 }
+	periods := now.Sub(e.last) / interval
+	if periods <= 0 {
+		return e.count
+	}
+	if periods >= 63 {
+		return 0
+	}
 	return e.count >> uint(periods)
 }
 func (g *URLTestGroup) penaltyAtYC(tag string, now time.Time) int64 {
 	book := &g.penalties
 	book.mu.Lock()
 	defer book.mu.Unlock()
-	return book.entries[tag].value(now,g.interval)
+	return book.entries[tag].value(now, g.interval)
 }
 func (g *URLTestGroup) penaltyOf(tag string) int64 {
-	return g.penaltyAtYC(tag,time.Now())
+	return g.penaltyAtYC(tag, time.Now())
 }
 func (g *URLTestGroup) penaltyAddAtYC(tag string, now time.Time) {
-	if tag == "" { return }
+	if tag == "" {
+		return
+	}
 	book := &g.penalties
 	book.mu.Lock()
 	defer book.mu.Unlock()
-	if book.entries == nil { book.entries=make(map[string]ycPenaltyEntry) }
-	book.entries[tag]=ycPenaltyEntry{count:min(ycPenaltyMax,book.entries[tag].value(now,g.interval)+1),last:now}
+	if book.entries == nil {
+		book.entries = make(map[string]ycPenaltyEntry)
+	}
+	book.entries[tag] = ycPenaltyEntry{count: min(ycPenaltyMax, book.entries[tag].value(now, g.interval)+1), last: now}
 }
 func (g *URLTestGroup) penaltyAdd(tag string) {
-	g.penaltyAddAtYC(tag,time.Now())
+	g.penaltyAddAtYC(tag, time.Now())
 }
 func (g *URLTestGroup) penaltyReset(tag string) {
 	book := &g.penalties
 	book.mu.Lock()
 	defer book.mu.Unlock()
-	delete(book.entries,tag)
+	delete(book.entries, tag)
 }
 func (g *URLTestGroup) penaltyResetAllYC() {
 	book := &g.penalties
 	book.mu.Lock()
 	defer book.mu.Unlock()
-	book.entries=nil
+	book.entries = nil
 }
 
 // fastestByDelay — узел с минимальной задержкой среди имеющих history: чистая

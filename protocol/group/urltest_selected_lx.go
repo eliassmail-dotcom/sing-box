@@ -31,7 +31,7 @@ func (g *URLTestGroup) selectedForNetworkLx(network string) adapter.Outbound {
 }
 
 func (g *URLTestGroup) setSelectionLx(network string, outbound adapter.Outbound) bool {
-	return g.setSelectionWithReasonYC(network,outbound,"selection")
+	return g.setSelectionWithReasonYC(network, outbound, "selection")
 }
 func (g *URLTestGroup) setSelectionWithReasonYC(network string, outbound adapter.Outbound, reason string) bool {
 	g.selectionWriter.Lock()
@@ -55,7 +55,7 @@ func (g *URLTestGroup) setSelectedUDPLx(outbound adapter.Outbound) {
 }
 
 func (g *URLTestGroup) updateSelectedLx(network string, expected, outbound adapter.Outbound, exists bool) (adapter.Outbound, bool) {
-	return g.updateSelectedWithReasonYC(network,expected,outbound,exists,"health-check")
+	return g.updateSelectedWithReasonYC(network, expected, outbound, exists, "health-check")
 }
 func (g *URLTestGroup) updateSelectedWithReasonYC(network string, expected, outbound adapter.Outbound, exists bool, reason string) (adapter.Outbound, bool) {
 	g.selectionWriter.Lock()

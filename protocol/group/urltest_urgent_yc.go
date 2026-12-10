@@ -25,7 +25,7 @@ type ycUrgentBatch struct {
 	alive   map[string]*adapter.URLTestHistory
 }
 type ycFirstProbe struct {
-	once sync.Once
+	once    sync.Once
 	started chan struct{}
 }
 

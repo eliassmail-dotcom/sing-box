@@ -578,17 +578,17 @@ type urlTestResult struct {
 }
 
 type urlTestBatch struct {
-	ctx      context.Context
-	outbound adapter.OutboundManager
-	history  *urltest.HistoryStorage
-	logger   log.Logger
-	batch    *batch.Batch[any]
-	checked  map[string]bool
-	groups   []adapter.OutboundGroup
-	access   sync.Mutex
-	result   map[string]uint16
-	stored   map[string]*adapter.URLTestHistory
-	deleted  []string
+	ctx         context.Context
+	outbound    adapter.OutboundManager
+	history     *urltest.HistoryStorage
+	logger      log.Logger
+	batch       *batch.Batch[any]
+	checked     map[string]bool
+	groups      []adapter.OutboundGroup
+	access      sync.Mutex
+	result      map[string]uint16
+	stored      map[string]*adapter.URLTestHistory
+	deleted     []string
 	firstProbes map[string]*ycFirstProbe
 }
 
