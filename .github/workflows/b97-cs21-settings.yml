@@ -425,3 +425,4 @@ jobs:
 # Third B106 runner allocation retry; source and mandatory tests unchanged.
 # Fourth B106 runner allocation retry; source and mandatory tests unchanged.
 # Fifth B106 runner allocation retry; source and mandatory tests unchanged.
+# Retry B106 after queued second attempt of application job; preserve source and mandatory gates.
