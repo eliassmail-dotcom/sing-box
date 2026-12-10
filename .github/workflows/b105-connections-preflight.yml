@@ -5,12 +5,13 @@ on:
     paths: ['.github/workflows/b105-connections-preflight.yml']
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 concurrency:
   group: yc-b105-preflight
   cancel-in-progress: false
 env:
-  SOURCE_SHA: 677c9c28da577ea81bd5843844b4d28f0a83c037
+  SOURCE_SHA: d47b64093f4ef2ad43860a398a7208ecb5a1d640
+  BASE_SHA: 3f7e6d563fa7e7b45e63a7aff29ba51a9657a9ae
   GOFLAGS: '-mod=readonly'
 jobs:
   verify:
@@ -22,21 +23,45 @@ jobs:
           ref: ${{ env.SOURCE_SHA }}
           fetch-depth: 0
           submodules: recursive
-          persist-credentials: false
       - uses: actions/setup-go@v6
         with:
           go-version: '1.26.11'
           cache: false
-      - name: Native regression using production tags
+      - name: Materialize reviewed source and protobuf
         shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          test "$(git merge-base 3f7e6d563fa7e7b45e63a7aff29ba51a9657a9ae HEAD)" = 3f7e6d563fa7e7b45e63a7aff29ba51a9657a9ae
+          test "$(git merge-base "$BASE_SHA" HEAD)" = "$BASE_SHA"
+          sudo apt-get update -qq
+          sudo apt-get install -y protobuf-compiler
+          go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.11
+          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.5.1
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          protoc -I . --go_out=. --go_opt=paths=source_relative --go-grpc_out=. --go-grpc_opt=paths=source_relative daemon/started_service.proto
+          python3 - <<'PY'
+          from pathlib import Path
+          for p in (Path("daemon/started_service.pb.go"),Path("daemon/started_service_grpc.pb.go")):
+              s=p.read_text()
+              p.write_text(s[s.index("package daemon"):])
+          PY
+          mapfile -t files < <(git diff --name-only "$BASE_SHA" HEAD -- '*.go')
+          gofmt -w "${files[@]}" daemon/started_service.pb.go daemon/started_service_grpc.pb.go
+          git add -- "${files[@]}" daemon/started_service.pb.go daemon/started_service_grpc.pb.go
+          git -c user.name=yc-ci -c user.email=yc-ci@users.noreply.github.com commit -m "B105: materialize protocol and normalize reviewed source"
+      - name: Native regression using production tags
+        shell: bash
+        run: |
+          set -euo pipefail
           tags="$(sed -n 's/^LX_TAGS ?= //p' Makefile.lx)"
           test -n "$tags"
           go test -race -count=1 -timeout=15m -ldflags '-checklinkname=0' -tags "$tags" ./protocol/group/... ./route/... ./daemon/... ./experimental/libbox/... ./dns/... ./protocol/tailscale/...
-          go test -race -count=20 -timeout=10m -ldflags '-checklinkname=0' -tags "$tags" ./protocol/group/ -run '^(TestRRCov_fillKeepsTheSlotOfAnAnswerOfTheBatch|TestB105UrgentProbeUsesFreshEvidence|TestB105UrgentProbePreservesPriorityAndNewerHistory)
+          go test -race -count=20 -timeout=10m -ldflags '-checklinkname=0' -tags "$tags" ./protocol/group/ -run '^(TestB105|TestRRCov_fillKeepsTheSlotOfAnAnswerOfTheBatch)'
+          go test -count=1 -timeout=5m -ldflags '-checklinkname=0' -tags "$tags" ./daemon/ -run '^TestB105'
           git diff --exit-code
-
-          git diff --exit-code
+      - name: Publish verified source ref
+        shell: bash
+        run: |
+          set -euo pipefail
+          git push origin "HEAD:refs/heads/prepared/yc-b105-verified-run-$GITHUB_RUN_ID"
+          git rev-parse HEAD
