@@ -10,7 +10,7 @@ concurrency:
   group: yc-b105-preflight
   cancel-in-progress: false
 env:
-  SOURCE_SHA: 3d7c25a1dc2fa3281e1c76001253125dd82b43d4
+  SOURCE_SHA: 677c9c28da577ea81bd5843844b4d28f0a83c037
   GOFLAGS: '-mod=readonly'
 jobs:
   verify:
@@ -36,5 +36,7 @@ jobs:
           tags="$(sed -n 's/^LX_TAGS ?= //p' Makefile.lx)"
           test -n "$tags"
           go test -race -count=1 -timeout=15m -ldflags '-checklinkname=0' -tags "$tags" ./protocol/group/... ./route/... ./daemon/... ./experimental/libbox/... ./dns/... ./protocol/tailscale/...
-          go test -race -count=20 -timeout=10m -ldflags '-checklinkname=0' -tags "$tags" ./protocol/group/ -run '^TestRRCov_fillKeepsTheSlotOfAnAnswerOfTheBatch$'
+          go test -race -count=20 -timeout=10m -ldflags '-checklinkname=0' -tags "$tags" ./protocol/group/ -run '^(TestRRCov_fillKeepsTheSlotOfAnAnswerOfTheBatch|TestB105UrgentProbeUsesFreshEvidence|TestB105UrgentProbePreservesPriorityAndNewerHistory)
+          git diff --exit-code
+
           git diff --exit-code
