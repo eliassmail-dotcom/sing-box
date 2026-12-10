@@ -4,10 +4,13 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"io"
+	"net/netip"
 	"os"
-	"unsafe"
+	"runtime"
 
+	"github.com/sagernet/sing-box/common/ipset"
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/option"
 	E "github.com/sagernet/sing/common/exceptions"
@@ -390,16 +393,26 @@ func (i *lxInspector) defaultRule(rule option.DefaultHeadlessRule, build bool) (
 
 // lxWalkIPSet counts the prefixes of a set range by range, without building
 // the whole list, and keeps the first limit ones.
-func lxWalkIPSet(set *netipx.IPSet, limit int) *lxFirst {
+func lxWalkIPSet(set *ipset.Set, limit int) *lxFirst {
+	defer runtime.KeepAlive(set)
 	prefixes := &lxFirst{limit: limit}
-	for _, ipRange := range (*myIPSet)(unsafe.Pointer(set)).rr {
-		for _, prefix := range netipx.IPRangeFrom(ipRange.from, ipRange.to).Prefixes() {
+	addRange := func(from, to netip.Addr) {
+		for _, prefix := range netipx.IPRangeFrom(from, to).Prefixes() {
 			if len(prefixes.values) < prefixes.limit {
 				prefixes.add(prefix.String())
 			} else {
 				prefixes.total++
 			}
 		}
+	}
+	for _, ipRange := range set.Ranges4() {
+		var from, to [4]byte
+		binary.BigEndian.PutUint32(from[:], ipRange.From)
+		binary.BigEndian.PutUint32(to[:], ipRange.To)
+		addRange(netip.AddrFrom4(from), netip.AddrFrom4(to))
+	}
+	for _, ipRange := range set.Ranges6() {
+		addRange(netip.AddrFrom16(ipRange.From), netip.AddrFrom16(ipRange.To))
 	}
 	return prefixes
 }

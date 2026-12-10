@@ -78,28 +78,14 @@ func lxDefaultRule(rule option.DefaultHeadlessRule) option.HeadlessRule {
 	return option.HeadlessRule{Type: C.RuleTypeDefault, DefaultOptions: rule}
 }
 
-// The mirror has to have the layout of the type in sing: a changed field
-// there makes the viewer read garbage.
-func TestLXDomainSetMirror(t *testing.T) {
-	for _, pair := range [][2]reflect.Type{
-		{reflect.TypeOf(domain.Matcher{}), reflect.TypeOf(lxMatcherMirror{})},
-		{reflect.TypeOf(domain.AdGuardMatcher{}), reflect.TypeOf(lxMatcherMirror{})},
-	} {
-		theirs, ours := pair[0], pair[1]
-		if theirs.NumField() != 1 || theirs.Field(0).Type.Kind() != reflect.Pointer {
-			t.Fatalf("%s: want one pointer field, got %d fields", theirs, theirs.NumField())
-		}
-		theirSet, ourSet := theirs.Field(0).Type.Elem(), ours.Field(0).Type.Elem()
-		if theirSet.NumField() != ourSet.NumField() || theirSet.Size() != ourSet.Size() {
-			t.Fatalf("%s: %d fields, %d bytes; mirror has %d fields, %d bytes", theirSet, theirSet.NumField(), theirSet.Size(), ourSet.NumField(), ourSet.Size())
-		}
-		for index := range theirSet.NumField() {
-			theirField, ourField := theirSet.Field(index), ourSet.Field(index)
-			if theirField.Name != ourField.Name || theirField.Type != ourField.Type || theirField.Offset != ourField.Offset {
-				t.Fatalf("%s field %d: %s %s at %d, mirror has %s %s at %d", theirSet, index,
-					theirField.Name, theirField.Type, theirField.Offset, ourField.Name, ourField.Type, ourField.Offset)
-			}
-		}
+// The inspector must read the public domain view without copying the
+// compressed data and preserve its existing bounded traversal.
+func TestLXDomainSetMmapView(t *testing.T) {
+	matcher := domain.NewMatcher([]string{"example.com"}, []string{"example.org"}, false)
+	view := lxDomainSet(matcher)
+	domains, suffixes, err := lxWalkDomains(view, 1)
+	if err != nil || domains.total != 1 || suffixes.total != 1 {
+		t.Fatalf("unexpected domain inspection: %v, %v, %v", domains, suffixes, err)
 	}
 }
 

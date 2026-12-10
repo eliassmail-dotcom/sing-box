@@ -3,29 +3,28 @@ package srs
 import (
 	"container/heap"
 	"math/bits"
+	"runtime"
 	"sort"
 	"unicode/utf8"
-	"unsafe"
 
 	"github.com/sagernet/sing/common/domain"
 	E "github.com/sagernet/sing/common/exceptions"
 )
 
-// lx: SPEC 174 — the rule-set viewer walks the compressed domain set as a
-// stream instead of calling domain.Matcher.Dump(), which builds a map of every
-// key (hundreds of megabytes on a set of 1.6M suffixes). sing does not export
-// the set, so it is read through a mirror of its layout, the way this package
-// already reads netipx.IPSet through myIPSet. TestLXDomainSetMirror fails when
-// sing changes the layout.
-
-type lxMatcherMirror struct {
-	set *lxSetMirror
-}
-
+// lx: SPEC 174 — stream the compressed domain set through the public
+// mmap accessors instead of duplicating the private sing type layout.
 type lxSetMirror struct {
 	leaves, labelBitmap []uint64
 	labels              []byte
 	ranks, selects      []int32
+	storage             any
+}
+
+func lxSetFromMmap(data domain.Mmap) *lxSetMirror {
+	return &lxSetMirror{
+		leaves: data.Leaves, labelBitmap: data.LabelBitmap, labels: data.Labels,
+		ranks: data.Ranks, selects: data.Selects, storage: data.Storage,
+	}
 }
 
 const (
@@ -38,14 +37,14 @@ func lxDomainSet(matcher *domain.Matcher) *lxSetMirror {
 	if matcher == nil {
 		return nil
 	}
-	return (*lxMatcherMirror)(unsafe.Pointer(matcher)).set
+	return lxSetFromMmap(matcher.Mmap())
 }
 
 func lxAdGuardSet(matcher *domain.AdGuardMatcher) *lxSetMirror {
 	if matcher == nil {
 		return nil
 	}
-	return (*lxMatcherMirror)(unsafe.Pointer(matcher)).set
+	return lxSetFromMmap(matcher.Mmap())
 }
 
 type lxTrieFrame struct {
@@ -113,6 +112,7 @@ func (s *lxSetMirror) hasLeafPath(node lxTrieFrame, first, second byte) bool {
 // is the stored (reversed) form and is only valid during the call; stack[i] is
 // the node of key[:i].
 func (s *lxSetMirror) walk(visit func(key []byte, stack []lxTrieFrame)) (err error) {
+	defer runtime.KeepAlive(s)
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = E.New("malformed domain set")
