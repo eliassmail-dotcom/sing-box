@@ -361,7 +361,36 @@ jobs:
           test "$(git merge-base "$B104_CORE_SHA" "$B105_CORE_SHA")" = "$B104_CORE_SHA"
           git diff --binary --full-index "$B104_CORE_SHA" "$B105_CORE_SHA" -- . > "$RUNNER_TEMP/b105.patch"
           test -s "$RUNNER_TEMP/b105.patch"
-          git apply --3way --index "$RUNNER_TEMP/b105.patch" || { git status --short; git diff --cc; exit 1; }
+          if ! git apply --3way --index "$RUNNER_TEMP/b105.patch"; then
+            # The accepted Apple tree differs in formatting and retains os.ErrDeadlineExceeded.
+            # Resolve only the two reviewed conflicts; fail closed on any other conflict.
+            test "$(git diff --name-only --diff-filter=U | sort)" = "$(printf '%s\n' protocol/group/urltest_hooks_lx.go protocol/group/urltest_penalty_lx.go)"
+            python3 - <<'PY'
+          from pathlib import Path
+          import re
+          hooks = Path("protocol/group/urltest_hooks_lx.go")
+          penalty = Path("protocol/group/urltest_penalty_lx.go")
+          for p in (hooks, penalty):
+              s = p.read_text()
+              pattern = r"(?m)^<<<<<<< ours\n([\s\S]*?)^=======\n([\s\S]*?)^>>>>>>> theirs\n"
+              matches = list(re.finditer(pattern, s))
+              assert len(matches) == 1, (p, len(matches))
+              m = matches[0]
+              ours, theirs = m.group(1), m.group(2)
+              if p == hooks:
+                  assert not ours.strip() and theirs.strip() == "lastSwitchReasonYC         common.TypedValue[string]", (ours, theirs)
+                  resolved = theirs
+              else:
+                  assert ours.split() == ['"os"', '"sync/atomic"'] and theirs.split() == ['"sync"'], (ours, theirs)
+                  body = s[:m.start()] + s[m.end():]
+                  resolved = ('\t"os"\n' if re.search(r'\bos\.', body) else '') + '\t"sync"\n'
+                  if re.search(r'\batomic\.', body):
+                      resolved += '\t"sync/atomic"\n'
+              p.write_text(s[:m.start()] + resolved + s[m.end():])
+          PY
+            gofmt -w protocol/group/urltest_hooks_lx.go protocol/group/urltest_penalty_lx.go
+            git add protocol/group/urltest_hooks_lx.go protocol/group/urltest_penalty_lx.go
+          fi
           test -z "$(git ls-files -u)"
           git diff --cached --check
           git -c user.name=ci -c user.email=ci@localhost commit -qm 'Apply B105 connection and additive RPC changes'
