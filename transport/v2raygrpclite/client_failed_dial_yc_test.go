@@ -18,7 +18,7 @@ func TestFailedDialUnblocksPendingWrite(t *testing.T) {
 	failed := errors.New("test dial failure")
 	release := make(chan struct{})
 	client := &Client{
-		url: &url.URL{Scheme: "https", Host: "127.0.0.1:1", Path: "/GunService/Tun"},
+		url:  &url.URL{Scheme: "https", Host: "127.0.0.1:1", Path: "/GunService/Tun"},
 		host: "127.0.0.1:1",
 		transport: &http2.Transport{
 			DialTLSContext: func(ctx context.Context, _, _ string, _ *tls.Config) (net.Conn, error) {
