@@ -426,3 +426,4 @@ jobs:
 # Fourth B106 runner allocation retry; source and mandatory tests unchanged.
 # Fifth B106 runner allocation retry; source and mandatory tests unchanged.
 # Retry B106 after queued second attempt of application job; preserve source and mandatory gates.
+# Retry B106 queued Apple runner, attempt 32; source and mandatory tests unchanged.
