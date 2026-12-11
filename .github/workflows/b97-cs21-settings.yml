@@ -809,3 +809,5 @@ jobs:
       # Personal delivery is requested separately only after this exact candidate is accepted.
 
 # B107 runner allocation retry 1: unchanged sources and gates.
+
+# B107 runner allocation retry 2: unchanged sources and gates.
