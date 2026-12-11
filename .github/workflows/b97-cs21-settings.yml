@@ -1,23 +1,23 @@
-name: YC B107 Config Studio transaction and refresh delivery
+name: YC B108 diagnostics and resilience delivery
 on:
   push:
-    branches: [build/b107-integrated-delivery]
+    branches: [build/b108-diagnostics-delivery]
     paths: ['.github/workflows/b97-cs21-settings.yml']
   workflow_dispatch:
 concurrency:
-  group: yc-b107-config-studio
+  group: yc-b108-diagnostics
   cancel-in-progress: true
 permissions:
   contents: read
   actions: read
 env:
-  APPLE_SHA: 8998207f697e848997da31e1104d7134740d8717
+  APPLE_SHA: a76f48ba41a00c82c377d1684b0887f4d3511276
   B107_CORE_SHA: bf88207acf85273619c367de2d5433f6079e026f
   B107_PREFLIGHT_RUN: '48782983185'
   B105_PREFLIGHT_RUN: '48501051029'
   B105_PREFLIGHT_SHA: 58e4ced8dbec487c2dd304a59e6a716b6525ae5e
   B105_REVIEWED_SOURCE: d47b64093f4ef2ad43860a398a7208ecb5a1d640
-  CORE_FRAMEWORK_RUN: ${{ github.run_id }}
+  CORE_FRAMEWORK_RUN: '48785708178'
   B104_CORE_SHA: 3f7e6d563fa7e7b45e63a7aff29ba51a9657a9ae
   SYNC_SHA: 2c44f48f4f519489526f0c5d77923b28ffeff44a
   SECURITY_RUN: '48045094986'
@@ -94,6 +94,13 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$B107_PREFLIGHT_RUN" --jq .conclusion)" = success
           gh api "repos/$GITHUB_REPOSITORY/compare/82ba3e12e7e464ab3448dd4a3de49ba481cb4cda...$B107_CORE_SHA" | jq -e '.status == "ahead" and .behind_by == 0'
 
+      - name: Verify accepted B107 framework artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CORE_FRAMEWORK_RUN" | jq -e '.head_sha == "23e8b3ca9de7a4db708c73ae3842a702ed8d66d2" and .conclusion == "success"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16523188738" | jq -e '.name == "b107-integrated-ios-libbox" and .expired == false and .workflow_run.id == 48785708178'
   verify-settings:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -135,393 +142,8 @@ jobs:
           assert 'LXProfileOverrides.apply(remoteContent' in u and 'validateProfileSettings(json, profileID:' in g
           print('CS2.1 transaction source contract verified')
           PY
-  libbox:
-    needs: [verify-core, verify-settings]
-    runs-on: xcode-27
-    timeout-minutes: 75
-    env:
-      GOTOOLCHAIN: local
-      CORE_SOURCE_SHA: ${{ needs.verify-core.outputs.core_sha }}
-      SECURITY_SOURCE_SHA: ${{ needs.verify-core.outputs.security_sha }}
-      B105_CORE_SHA: ${{ needs.verify-core.outputs.b105_sha }}
-      CORE_GATE: 92c0d3ad4a7cfea0ef96f53cc7e0a7e77a886536
-      CORE_TREE: a078a680649b5f33b3839c05a4e0f489781ffc87
-      CORE_RECIPE: 50244466380951e8dedd1f8c892771a220e1ad91
-      WINDOWS_BASE: 0168f2ae88ab990007068e8e48e300aa40a751cf
-      SYNC_COMMIT: 76d01a8bcb7ca253e252cf49c842feb708e79171
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: 92c0d3ad4a7cfea0ef96f53cc7e0a7e77a886536
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-go@v5
-        with:
-          go-version: 1.26.10
-          cache: false
-      - name: Reconstruct reviewed iOS source exactly
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$CORE_GATE"
-          git show "$CORE_RECIPE:.github/workflows/b50-ios-ipa.yml" > "$RUNNER_TEMP/b50.yaml"
-          ruby -ryaml -e 'print YAML.load_file(ARGV[0]).fetch("jobs").fetch("build").fetch("steps").find { |s| s["name"] == "Verify pinned sources and try exact three-way merge" }.fetch("run")' "$RUNNER_TEMP/b50.yaml" > "$RUNNER_TEMP/prepare.sh"
-          bash "$RUNNER_TEMP/prepare.sh"
-          test "$(git write-tree)" = "$CORE_TREE"
-          git -c user.name=ci -c user.email=ci@localhost commit -qm 'Reproduce reviewed b50 core'
-      - name: Apply reviewed upstream delta without Windows-specific changes
-        shell: bash
-        run: |
-          set -euo pipefail
-          git cat-file -e "$SYNC_COMMIT^{commit}"
-          test "$(git rev-parse "$SYNC_COMMIT^")" = "$WINDOWS_BASE"
-          git diff --binary --full-index "$WINDOWS_BASE" "$SYNC_COMMIT" -- . ':(exclude).github/workflows/**' > "$RUNNER_TEMP/upstream.patch"
-          test -s "$RUNNER_TEMP/upstream.patch"
-          git apply --3way --index "$RUNNER_TEMP/upstream.patch" || { git status --short; git diff --cc; exit 1; }
-          test -z "$(git ls-files -u)"
-          git diff --cached --check
-          git -c user.name=ci -c user.email=ci@localhost commit -qm 'Apply reviewed upstream 1.14.6 delta'
-          # Use the exact reviewed B54 source delta; do not take the Windows tree.
-          test "$(git rev-parse HEAD^{tree})" = d48b5e121c57f2b00d104e49c8800d79b7daf7cf
-          git cat-file -e "$B54_CORE_SHA^{commit}"
-          git diff --binary --full-index 8a34935434fa6f6c7e560f86746c513710106cc7 "$B54_CORE_SHA" -- protocol/group/ > "$RUNNER_TEMP/b54.patch"
-          test -s "$RUNNER_TEMP/b54.patch"
-          git apply --3way --index "$RUNNER_TEMP/b54.patch"
-          test -z "$(git ls-files -u)"
-          git diff --cached --check
-          git -c user.name=ci -c user.email=ci@localhost commit -qm 'Apply B54 logical provider delta'
-          # Reapply the reviewed downstream delta to the reconstructed Apple tree.
-          git diff --binary --full-index 6a798eec29c3982b000b2348edab6ea18a3fe978 4dea079f1275d6a31f314ac22ba3416c94458314 -- . ':(exclude).github/workflows/**' > "$RUNNER_TEMP/lx38.patch"
-          test -s "$RUNNER_TEMP/lx38.patch"
-          git apply --3way --index "$RUNNER_TEMP/lx38.patch" || { git status --short; git diff --cc; exit 1; }
-          test -z "$(git ls-files -u)"
-          git diff --cached --check
-          git -c user.name=ci -c user.email=ci@localhost commit -qm 'Apply reviewed LX38 and SPEC167 delta'
-          # The Apple B50 reconstruction formatted the hook; verify semantic
-          # identity with the Windows baseline before taking the pinned LX40 hook.
-          hooks=protocol/group/urltest_hooks_lx.go
-          warmup=protocol/vless/outbound_warmup_activation_lx_test.go
-          git show 4dea079f1275d6a31f314ac22ba3416c94458314:$hooks | gofmt > "$RUNNER_TEMP/hooks-base.go"
-          gofmt "$hooks" > "$RUNNER_TEMP/hooks-apple.go"
-          diff -u "$RUNNER_TEMP/hooks-base.go" "$RUNNER_TEMP/hooks-apple.go"
-          test ! -e "$warmup"
-          git diff --binary --full-index 4dea079f1275d6a31f314ac22ba3416c94458314 132a742bcb1c6f7e489ced94d97e7a31433346d3 -- . ':(exclude).github/**' ":(exclude)$hooks" ":(exclude)$warmup" > "$RUNNER_TEMP/lx40.patch"
-          test -s "$RUNNER_TEMP/lx40.patch"
-          git apply --3way --index "$RUNNER_TEMP/lx40.patch" || { git status --short; git diff --cc; exit 1; }
-          git show 132a742bcb1c6f7e489ced94d97e7a31433346d3:$hooks > "$hooks"
-          git show 132a742bcb1c6f7e489ced94d97e7a31433346d3:$warmup > "$warmup"
-          git add -- "$hooks" "$warmup"
-          test -z "$(git ls-files -u)"
-          git diff --cached --check
-          git -c user.name=ci -c user.email=ci@localhost commit -qm 'Apply pinned LX40 SPEC126 Sniff Guard delta'
-          git tag -f v1.14.6-lx.40-yc-b80
-          git rev-parse HEAD^{tree} > "$RUNNER_TEMP/ios-core-tree.txt"
-          git submodule update --init --recursive submodules/utls submodules/wireguard-go submodules/sing-tun submodules/gvisor
-      - uses: actions/setup-go@v5
-        with:
-          go-version: 1.26.11
-          cache: false
-      - name: Reproduce exact B89 Apple core before LX44 migration
-        shell: bash
-        run: |
-          set -euo pipefail
-          git fetch origin refs/heads/prepared/yc-lx43-b88-run-46770175396
-          test "$(git rev-parse FETCH_HEAD)" = 3199860281c978eadccc82302eda988af0a7750e
-          git diff --binary --full-index 6856be874244786b181f01940793d132c08d68ff 3199860281c978eadccc82302eda988af0a7750e -- . ':(exclude).github/workflows/**' > "$RUNNER_TEMP/lx43-verified.patch"
-          test -s "$RUNNER_TEMP/lx43-verified.patch"
-          git apply --3way --index "$RUNNER_TEMP/lx43-verified.patch" || { git status --short; git diff --cc; exit 1; }
-          test -z "$(git ls-files -u)"
-          git diff --cached --check
-          git -c user.name=ci -c user.email=ci@localhost commit -qm 'Reconstruct exact accepted B89 Apple core'
-          test "$(git rev-parse HEAD^{tree})" = 062145098c7add49285a2f6a1b0a948d815c8e63
-      - name: Apply exact verified LX44 delta to reconstructed Apple tree
-        shell: bash
-        run: |
-          set -euo pipefail
-          git fetch origin refs/heads/prepared/yc-lx44-b90-run-46867681030
-          test "$(git rev-parse FETCH_HEAD)" = "b1874b4899acc57dd9b0998512af6a7b4bc86a6c"
-          git diff --binary --full-index "$YC_BASE" "b1874b4899acc57dd9b0998512af6a7b4bc86a6c" -- . ':(exclude).github/workflows/**' > "$RUNNER_TEMP/lx44-verified.patch"
-          test -s "$RUNNER_TEMP/lx44-verified.patch"
-          git apply --3way --index "$RUNNER_TEMP/lx44-verified.patch" || { git status --short; git diff --cc; exit 1; }
-          test -z "$(git ls-files -u)"
-          git diff --cached --check
-          git -c user.name=ci -c user.email=ci@localhost commit -qm 'Apply tested LX44 delta to exact reconstructed Apple core'
-          git tag -f v1.14.7-lx.44-yc-b90
-          git rev-parse HEAD^{tree} > "$RUNNER_TEMP/ios-core-tree.txt"
-          git submodule update --init --recursive submodules/utls submodules/wireguard-go submodules/sing-tun submodules/gvisor
-          test "$(cat go.version)" = go1.26.11
-      - name: Apply exact verified LX47 stability delta to B90 Apple tree
-        shell: bash
-        run: |
-          set -euo pipefail
-          git fetch origin "refs/heads/prepared/yc-lx47-b95-run-$CORE_PREFLIGHT_RUN"
-          test "$(git rev-parse FETCH_HEAD)" = "c87b903f1ac56ce83d16f7c899cd8a893faeac55"
-          git diff --binary --full-index b1874b4899acc57dd9b0998512af6a7b4bc86a6c "c87b903f1ac56ce83d16f7c899cd8a893faeac55" -- . ':(exclude).github/workflows/**' > "$RUNNER_TEMP/lx47-verified.patch"
-          test -s "$RUNNER_TEMP/lx47-verified.patch"
-          git apply --3way --index "$RUNNER_TEMP/lx47-verified.patch" || { git status --short; git diff --cc; exit 1; }
-          test -z "$(git ls-files -u)"
-          git diff --cached --check
-          git -c user.name=ci -c user.email=ci@localhost commit -qm 'Apply tested LX47 and stability changes to Apple core'
-          git tag -f v1.14.7-lx.47-yc-b97
-          git rev-parse HEAD^{tree} > "$RUNNER_TEMP/ios-core-tree.txt"
-          git submodule update --init --recursive submodules/utls submodules/wireguard-go submodules/sing-tun submodules/gvisor
-          test "$(cat go.version)" = go1.26.11
-      - name: Apply exact B101 and B100 recovery delta
-        shell: bash
-        run: |
-          set -euo pipefail
-          git fetch origin refs/heads/fix/b101-logical-rotation
-          test "$(git rev-parse FETCH_HEAD)" = "$CORE_SOURCE_SHA"
-          test "$(git merge-base c87b903f1ac56ce83d16f7c899cd8a893faeac55 "$CORE_SOURCE_SHA")" = "c87b903f1ac56ce83d16f7c899cd8a893faeac55"
-          git diff --binary --full-index c87b903f1ac56ce83d16f7c899cd8a893faeac55 "$CORE_SOURCE_SHA" -- protocol/group/urltest_cycle_lx.go protocol/group/urltest_cycle_lx_test.go protocol/group/urltest_hooks_lx.go transport/v2rayxhttp/http1_test.go > "$RUNNER_TEMP/b101.patch"
-          test -s "$RUNNER_TEMP/b101.patch"
-          test "$(git diff --name-only c87b903f1ac56ce83d16f7c899cd8a893faeac55 "$CORE_SOURCE_SHA" | wc -l | tr -d ' ')" = 4
-          git apply --3way --index "$RUNNER_TEMP/b101.patch" || { git status --short; git diff --cc; exit 1; }
-          test -z "$(git ls-files -u)"
-          gofmt -w protocol/group/urltest_cycle_lx.go protocol/group/urltest_cycle_lx_test.go protocol/group/urltest_hooks_lx.go transport/v2rayxhttp/http1_test.go
-          git add -- protocol/group/urltest_cycle_lx.go protocol/group/urltest_cycle_lx_test.go protocol/group/urltest_hooks_lx.go transport/v2rayxhttp/http1_test.go
-          git diff --cached --check
-          git -c user.name=ci -c user.email=ci@localhost commit -qm 'Apply B101 logical rotation and B100 recovery to verified Apple LX47'
-          git tag -f v1.14.7-lx.47-yc-b101
-          git rev-parse HEAD^{tree} > "$RUNNER_TEMP/ios-core-tree.txt"
-      - name: Apply exact regression-tested B102 security source delta
-        shell: bash
-        run: |
-          set -euo pipefail
-          git fetch origin "refs/heads/prepared/yc-b102-security-run-$SECURITY_RUN"
-          test "$(git rev-parse FETCH_HEAD)" = "$SECURITY_SOURCE_SHA"
-          test "$(git rev-parse "$SECURITY_SOURCE_SHA^")" = "$SECURITY_GATE"
-          git diff --binary --full-index "$SECURITY_GATE" "$SECURITY_SOURCE_SHA" -- . ':(exclude)go.sum' ':(exclude)test/go.sum' ':(exclude).github/workflows/**' > "$RUNNER_TEMP/security.patch"
-          test -s "$RUNNER_TEMP/security.patch"
-          git apply --3way --index "$RUNNER_TEMP/security.patch" || { git status --short; git diff --cc; exit 1; }
-          for sums in go.sum test/go.sum; do
-            git show "$SECURITY_SOURCE_SHA:$sums" > "$RUNNER_TEMP/security.sum"
-            python3 - "$sums" "$RUNNER_TEMP/security.sum" <<'PY'
-          import sys
-          from pathlib import Path
-          out = Path(sys.argv[1])
-          values = {}
-          for file in (out, Path(sys.argv[2])):
-              for line in file.read_text().splitlines():
-                  if not line.strip():
-                      continue
-                  module, version, checksum = line.split()
-                  key = (module, version)
-                  assert key not in values or values[key] == checksum, key
-                  values[key] = checksum
-          out.write_text(''.join(f'{m} {v} {h}\n' for (m,v),h in sorted(values.items())))
-          PY
-            git add "$sums"
-          done
-          test -z "$(git ls-files -u)"
-          git diff --cached --check -- . ':(exclude).github/cronet_get_openwrt.patch'
-          grep -q 'maxSniffPacketBuffers' route/route.go
-          grep -q 'filepath.IsLocal' experimental/clashapi/server_resources.go
-          test -f dns/transport/udp_retransmit_lx.go
-          test -f protocol/tailscale/start_failure_lx.go
-          git -c user.name=ci -c user.email=ci@localhost commit -qm 'Apply verified B102 security foundation to reconstructed B101 Apple'
-          git tag -f v1.14.8-xv-b102-security
-          git rev-parse HEAD^{tree} > "$RUNNER_TEMP/ios-core-tree.txt"
-          git submodule update --init --recursive submodules/utls submodules/wireguard-go submodules/sing-tun submodules/gvisor
-          for module in sing-tun wireguard-go utls gvisor; do
-            test "$(git ls-tree HEAD submodules/$module | awk '{print $3}')" = "$(git ls-tree "$SECURITY_SOURCE_SHA" submodules/$module | awk '{print $3}')"
-          done
-      - name: Apply exact B104 memory and gRPC source delta to accepted Apple baseline
-        shell: bash
-        run: |
-          set -euo pipefail
-          git fetch origin refs/heads/prepared/yc-b104-verified-run-48488309827
-          test "$(git rev-parse FETCH_HEAD)" = "$B104_CORE_SHA"
-          test "$(git merge-base "$SECURITY_SOURCE_SHA" "$B104_CORE_SHA")" = "$SECURITY_SOURCE_SHA"
-          git diff --binary --full-index "$SECURITY_SOURCE_SHA" "$B104_CORE_SHA" -- . ':(exclude)go.sum' ':(exclude)test/go.sum' > "$RUNNER_TEMP/b104.patch"
-          test -s "$RUNNER_TEMP/b104.patch"
-          git apply --3way --index "$RUNNER_TEMP/b104.patch" || { git status --short; git diff --cc; exit 1; }
-          test -z "$(git ls-files -u)"
-          git diff --cached --check
-          for sums in go.sum test/go.sum; do
-            git show "$B104_CORE_SHA:$sums" > "$RUNNER_TEMP/b104.sum"
-            python3 - "$sums" "$RUNNER_TEMP/b104.sum" <<'PY'
-          import sys
-          from pathlib import Path
-          out=Path(sys.argv[1])
-          values={}
-          for file in (out,Path(sys.argv[2])):
-              for line in file.read_text().splitlines():
-                  if not line.strip(): continue
-                  module,version,checksum=line.split()
-                  key=(module,version)
-                  assert key not in values or values[key]==checksum,key
-                  values[key]=checksum
-          out.write_text(''.join(f'{m} {v} {h}\n' for (m,v),h in sorted(values.items())))
-          PY
-            git add "$sums"
-          done
-          git diff --cached --check
-          git -c user.name=ci -c user.email=ci@localhost commit -qm 'Apply B104 SRS memory and gRPC leak fixes'
-          git tag -f v1.14.8-xv-b104
-          git rev-parse HEAD^{tree} > "$RUNNER_TEMP/ios-core-tree.txt"
-          for module in sing-tun wireguard-go utls gvisor; do
-            test "$(git ls-tree HEAD submodules/$module | awk '{print $3}')" = "$(git ls-tree "$B104_CORE_SHA" submodules/$module | awk '{print $3}')"
-          done
-      - name: Apply exact B105 connections delta on verified B104 Apple tree
-        shell: bash
-        run: |
-          set -euo pipefail
-          git fetch origin "refs/heads/prepared/yc-b105-verified-run-$B105_PREFLIGHT_RUN"
-          test "$(git rev-parse FETCH_HEAD)" = "$B105_CORE_SHA"
-          test "$(git merge-base "$B104_CORE_SHA" "$B105_CORE_SHA")" = "$B104_CORE_SHA"
-          git diff --binary --full-index "$B104_CORE_SHA" "$B105_CORE_SHA" -- . > "$RUNNER_TEMP/b105.patch"
-          test -s "$RUNNER_TEMP/b105.patch"
-          if ! git apply --3way --index "$RUNNER_TEMP/b105.patch"; then
-            # The accepted Apple tree differs in formatting and retains os.ErrDeadlineExceeded.
-            # Resolve only the two reviewed conflicts; fail closed on any other conflict.
-            test "$(git diff --name-only --diff-filter=U | sort)" = "$(printf '%s\n' protocol/group/urltest_hooks_lx.go protocol/group/urltest_penalty_lx.go)"
-            python3 - <<'PY'
-          from pathlib import Path
-          import re
-          hooks = Path("protocol/group/urltest_hooks_lx.go")
-          penalty = Path("protocol/group/urltest_penalty_lx.go")
-          for p in (hooks, penalty):
-              s = p.read_text()
-              pattern = r"(?m)^<<<<<<< ours\n([\s\S]*?)^=======\n([\s\S]*?)^>>>>>>> theirs\n"
-              matches = list(re.finditer(pattern, s))
-              assert len(matches) == 1, (p, len(matches))
-              m = matches[0]
-              ours, theirs = m.group(1), m.group(2)
-              if p == hooks:
-                  assert not ours.strip() and theirs.strip() == "lastSwitchReasonYC         common.TypedValue[string]", (ours, theirs)
-                  resolved = theirs
-              else:
-                  assert ours.split() == ['"os"', '"sync/atomic"'] and theirs.split() == ['"sync"'], (ours, theirs)
-                  body = s[:m.start()] + s[m.end():]
-                  resolved = ('\t"os"\n' if re.search(r'\bos\.', body) else '') + '\t"sync"\n'
-                  if re.search(r'\batomic\.', body):
-                      resolved += '\t"sync/atomic"\n'
-              p.write_text(s[:m.start()] + resolved + s[m.end():])
-          PY
-            gofmt -w protocol/group/urltest_hooks_lx.go protocol/group/urltest_penalty_lx.go
-            git add protocol/group/urltest_hooks_lx.go protocol/group/urltest_penalty_lx.go
-          fi
-          test -z "$(git ls-files -u)"
-          git diff --cached --check
-          git -c user.name=ci -c user.email=ci@localhost commit -qm 'Apply B105 connection and additive RPC changes'
-          git tag -f v1.14.8-xv-b105
-          git rev-parse HEAD^{tree} > "$RUNNER_TEMP/ios-core-tree.txt"
-      - name: Apply exact B107 verified delta on accepted B105 Apple source
-        shell: bash
-        run: |
-          set -euo pipefail
-          git fetch origin refs/heads/build/b107-integrated-core
-          test "$(git rev-parse FETCH_HEAD)" = "$B107_CORE_SHA"
-          test "$(git merge-base "$B105_CORE_SHA" "$B107_CORE_SHA")" = "$B105_CORE_SHA"
-          git diff --binary --full-index "$B105_CORE_SHA" "$B107_CORE_SHA" -- dns/transport/ transport/v2rayhttp/ > "$RUNNER_TEMP/b107.patch"
-          test -s "$RUNNER_TEMP/b107.patch"
-          git apply --3way --index "$RUNNER_TEMP/b107.patch" || { git status --short; git diff --cc; exit 1; }
-          test -z "$(git ls-files -u)"
-          git diff --cached --check
-          git -c user.name=ci -c user.email=ci@localhost commit -qm 'Apply B107 reviewed core fixes'
-          git tag -f v1.14.8-xv-b107
-          git rev-parse HEAD^{tree} > "$RUNNER_TEMP/ios-core-tree.txt"
-      - name: Derive production Apple tags and compile
-        shell: bash
-        env:
-          GOFLAGS: -mod=readonly
-        run: |
-          set -euo pipefail
-          ruby -ryaml -e 'print YAML.load_file(ARGV[0]).fetch("jobs").fetch("build").fetch("steps").find { |s| s["name"] == "Derive complete production Apple tags from build_libbox" }.fetch("run")' "$RUNNER_TEMP/b50.yaml" > "$RUNNER_TEMP/tags.sh"
-          bash "$RUNNER_TEMP/tags.sh"
-          tags="$(sed -n 's/^APPLE_TAGS=//p' "$GITHUB_ENV" | tail -1)"
-          test -n "$tags"
-          go test -race -count=1 -timeout=3m github.com/sagernet/sing-mux -run TestYCSessionStreamLimit
-          go build -ldflags '-checklinkname=0' -tags "$tags" ./...
-      - name: B101 logical rotation and B100 next-node tests
-        shell: bash
-        env:
-          GOFLAGS: -mod=readonly
-        run: |
-          set -euo pipefail
-          go test -race -count=1 -timeout=3m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./protocol/group/ -run 'Test(B101Cycle|B100CycleRefresh|LXCycle|B54Priority)'
-      - name: Repeat HTTP1 packet-up reuse regression
-        shell: bash
-        env:
-          GOFLAGS: -mod=readonly
-        run: |
-          set -euo pipefail
-          go test -race -count=30 -timeout=5m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./transport/v2rayxhttp/ -run '^TestHTTP1PacketUp$'
-      - name: Stress concurrent EDNS resize on Darwin (2000 first pairs)
-        shell: bash
-        env:
-          GOFLAGS: -mod=readonly
-        run: |
-          set -euo pipefail
-          go test -race -count=20 -timeout=5m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./dns/transport/ -run '^(TestYCUDPSizeUpdateWaitsForReset|TestLxUDPFirstPairLargeEDNS0)$'
-      - name: Darwin core regression tests
-        shell: bash
-        env:
-          GOFLAGS: -mod=readonly
-        run: |
-          set -euo pipefail
-          current="$(sysctl -n net.inet.udp.maxdgram)"
-          if [ "$current" -lt 18443 ]; then sudo sysctl -w net.inet.udp.maxdgram=32768; fi
-          ruby -ryaml -e 'print YAML.load_file(ARGV[0]).fetch("jobs").fetch("build").fetch("steps").find { |s| s["name"] == "Isolate upstream UDP test fixture from asynchronous pool repair" }.fetch("run")' "$RUNNER_TEMP/b50.yaml" > "$RUNNER_TEMP/udp-fixture.sh"
-          # LX.38 incorporates the pool repair isolation in source; do not apply it twice.
-          grep -q 'heal.holdRound()' protocol/group/urltest_rr_udp_lx_test.go
-          go test -race -count=1 -timeout=12m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./adapter/outbound/ ./common/lxsniffguard/ ./common/dialer/ ./common/urltest/ ./common/tls/... ./common/sniff/... ./experimental/clashapi/... ./protocol/tailscale/... ./option/ ./route/... ./protocol/group/... ./protocol/vless/ ./protocol/chain/ ./transport/v2rayxhttp/ ./transport/v2rayquic/ ./common/finalmask/... ./experimental/libbox/... ./service/oomkiller/... ./common/lxtrace/... ./common/srs/... ./dns/ ./daemon/ ./dns/transport/ ./protocol/dns/ ./protocol/http/ ./protocol/mixed/ ./protocol/socks/ ./protocol/tun/ ./common/stun/ ./common/lxhandshake/
-          git diff --exit-code
-      - name: B104 SRS mmap and grpclite regression gates
-        shell: bash
-        env:
-          GOFLAGS: -mod=readonly
-        run: |
-          set -euo pipefail
-          go test -race -count=1 -timeout=10m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./common/ipset/... ./common/srs/... ./transport/v2raygrpclite/...
-          go test -race -count=20 -timeout=5m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./transport/v2raygrpclite/ -run '^TestFailedDialUnblocksPendingWrite$'
-          git diff --exit-code
-      - name: B105 connection regression stress
-        shell: bash
-        env:
-          GOFLAGS: -mod=readonly
-        run: |
-          set -euo pipefail
-          go test -race -count=20 -timeout=10m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./protocol/group/ -run '^(TestB105|TestRRCov_fillKeepsTheSlotOfAnAnswerOfTheBatch)'
-          go test -race -count=1 -timeout=5m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./daemon/ -run '^TestB105'
-          git diff --exit-code
-      - name: B107 DNS and HTTP2 regression stress
-        shell: bash
-        env:
-          GOFLAGS: -mod=readonly
-        run: |
-          set -euo pipefail
-          go test -race -count=20 -timeout=5m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./dns/transport/ -run '^TestLxUDP(Reset|Close)UnderInFlightQuery$'
-          go test -race -count=20 -timeout=5m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./transport/v2rayhttp/ -run '^TestB107'
-          git diff --exit-code
-      - name: Benchmark rule match counters
-        shell: bash
-        run: |
-          go test -run '^$' -bench Rule -benchmem -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./route/ ./dns/
-      - name: Build device and simulator Libbox
-        shell: bash
-        run: |
-          set -euo pipefail
-          .github/patch_go_for_ios.sh
-          make lib_install
-          export PATH="$PATH:$(go env GOPATH)/bin"
-          go run ./cmd/internal/build_libbox -target apple -platform ios/arm64,iossimulator/arm64
-          test -s Libbox.xcframework/ios-arm64/Libbox.framework/Libbox
-          mkdir -p dist
-          ditto -c -k --sequesterRsrc --keepParent Libbox.xcframework dist/Libbox.xcframework.zip
-          cp "$RUNNER_TEMP/ios-core-tree.txt" dist/
-          printf '%s\n' "$SYNC_SHA" > dist/upstream-sync-commit.txt
-          printf '%s\n' "$B107_CORE_SHA" > dist/core-source-commit.txt
-          (cd dist && shasum -a 256 Libbox.xcframework.zip > SHA256SUMS)
-      - uses: actions/upload-artifact@v4
-        with:
-          name: b107-integrated-ios-libbox
-          path: dist/
-          if-no-files-found: error
-          retention-days: 7
   build:
-    needs: [verify-core, verify-settings, libbox]
+    needs: [verify-core, verify-settings]
     env:
       CORE_SOURCE_SHA: ${{ needs.verify-core.outputs.core_sha }}
       SECURITY_SOURCE_SHA: ${{ needs.verify-core.outputs.security_sha }}
@@ -642,10 +264,12 @@ jobs:
                   assert blob==expected,(target,item['filename'],blob)
                   print(target, item['filename'], '1024x1024 opaque PNG verified')
           PY
-      - name: Download freshly tested B107 Libbox
+      - name: Download accepted unchanged B107 Libbox
         uses: actions/download-artifact@v4
         with:
           name: b107-integrated-ios-libbox
+          run-id: ${{ env.CORE_FRAMEWORK_RUN }}
+          github-token: ${{ github.token }}
           path: framework
       - name: Verify framework and source provenance
         run: |
@@ -661,7 +285,7 @@ jobs:
           test -s ../apple/Libbox.xcframework/ios-arm64-simulator/Libbox.framework/Libbox
           mkdir -p ../apple/build
           zip -q -r ../apple/build/verified-ios-libbox.zip .
-      - name: Prepare b107 from the verified packaging recipe
+      - name: Prepare b108 from the verified packaging recipe
         working-directory: apple
         run: |
           set -euo pipefail
@@ -671,13 +295,13 @@ jobs:
           s=p.read_text()
           old='CURRENT_PROJECT_VERSION = 51;'
           assert s.count(old)>=10
-          p.write_text(s.replace(old,'CURRENT_PROJECT_VERSION = 107;'))
+          p.write_text(s.replace(old,'CURRENT_PROJECT_VERSION = 108;'))
           p=Path('scripts/build_b51_ios.sh')
           s=p.read_text()
           assert s.count('build=51')==1 and s.count('--build 51')==2
-          s=s.replace('build=51','build=107').replace('--build 51','--build 107')
-          s=s.replace('SFI-b51-LX37-','SFI-b107-1.14.8-XV-config-studio-').replace('b51-signing-tools.zip','b107-signing-tools.zip')
-          s=s.replace("'VPNStartupWaitPolicyTests']", "'VPNStartupWaitPolicyTests', 'LocalGeneratorEngineTests', 'IOSOTAUpdateTests', 'TUNSettingsReuseTests', 'CS01CatalogTests', 'VPNFieldRegressionTests', 'CS011ArchitectureTests', 'XVEdgeSwipePolicyTests', 'VPNLifecycleStage2Tests', 'CS012FoundationTests']")
+          s=s.replace('build=51','build=108').replace('--build 51','--build 108')
+          s=s.replace('SFI-b51-LX37-','SFI-b108-1.14.8-XV-config-studio-').replace('b51-signing-tools.zip','b108-signing-tools.zip')
+          s=s.replace("'VPNStartupWaitPolicyTests']", "'VPNStartupWaitPolicyTests', 'LocalGeneratorEngineTests', 'IOSOTAUpdateTests', 'TUNSettingsReuseTests', 'CS01CatalogTests', 'VPNFieldRegressionTests', 'CS011ArchitectureTests', 'XVEdgeSwipePolicyTests', 'VPNLifecycleStage2Tests', 'CS012FoundationTests', 'B108DiagnosticsTests']")
           assert s.count('coreVersion="LX.37"')==1
           s=s.replace('coreVersion="LX.37"', 'coreVersion="1.14.8-xv-b107", coreFrameworkRun=int(os.environ["CORE_FRAMEWORK_RUN"]), upstreamSyncCommit=os.environ["SYNC_SHA"], b54CoreCommit=os.environ["B54_CORE_SHA"], localGeneratorVersion="2.0.0+cs2-b103", localGeneratorSource=os.environ["LOCAL_GENERATOR_SHA"]')
           # Reuse the proven recipe; split the native gates and packaging.
@@ -713,17 +337,17 @@ jobs:
           xcodebuild build-for-testing -quiet -skipPackagePluginValidation \
             -clonedSourcePackagesDirPath "$PWD/build/SourcePackages" -disableAutomaticPackageResolution \
             -scheme SFI -configuration Debug -derivedDataPath "$PWD/build/DerivedData" -destination 'generic/platform=iOS Simulator' ARCHS=arm64 CODE_SIGN_IDENTITY=-
-      - name: Run all 278 native tests (two isolated hosts, one warm simulator)
+      - name: Run all 283 native tests (two isolated hosts, one warm simulator)
         working-directory: apple
         run: |
           set -euo pipefail
-          python3 -u scripts/run_release_ios_tests.py --expected-tests 278
+          python3 -u scripts/run_release_ios_tests.py --expected-tests 283
           bash scripts/verify_release_ios_tests.sh
       - name: Upload XCTest evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: b107-config-studio-xctest
+          name: b108-config-studio-xctest
           path: |
             apple/build/B51.xcresult
             apple/build/CI-*.xcresult
@@ -745,14 +369,14 @@ jobs:
           python3 - <<'PY'
           import zipfile, plistlib
           from pathlib import Path
-          for ipa in Path('build').glob('SFI-b107-*.ipa'):
+          for ipa in Path('build').glob('SFI-b108-*.ipa'):
               with zipfile.ZipFile(ipa) as z:
                   bundles = [p for p in z.namelist() if p.startswith('Payload/') and (p.endswith('.app/Info.plist') or p.endswith('.appex/Info.plist'))]
                   assert any(p.count('/')==2 and p.endswith('.app/Info.plist') for p in bundles), ipa
                   for p in bundles:
                       info = plistlib.loads(z.read(p))
-                      assert str(info.get('CFBundleVersion')) == '107', (ipa.name, p, info.get('CFBundleVersion'))
-                  print(ipa.name, 'all', len(bundles), 'app/extension build numbers verified: 107')
+                      assert str(info.get('CFBundleVersion')) == '108', (ipa.name, p, info.get('CFBundleVersion'))
+                  print(ipa.name, 'all', len(bundles), 'app/extension build numbers verified: 108')
                   found = []
                   for p in z.namelist():
                       if '/PlugIns/' not in p or not p.endswith('.appex/Info.plist'):
@@ -766,16 +390,16 @@ jobs:
                       found.append(executable)
                   assert len(found) == 1, (ipa, found)
                   print(ipa, found[0], 'First-Light marker linked')
-          assert len(list(Path('build').glob('SFI-b107-*.ipa'))) == 2
+          assert len(list(Path('build').glob('SFI-b108-*.ipa'))) == 2
           PY
       - name: Upload verified IPA
         uses: actions/upload-artifact@v4
         with:
-          name: b107-config-studio-candidate
+          name: b108-config-studio-candidate
           path: |
-            apple/build/SFI-b107-1.14.8-XV-config-studio-unsigned.ipa
-            apple/build/SFI-b107-1.14.8-XV-config-studio-portable.ipa
-            apple/build/b107-signing-tools.zip
+            apple/build/SFI-b108-1.14.8-XV-config-studio-unsigned.ipa
+            apple/build/SFI-b108-1.14.8-XV-config-studio-portable.ipa
+            apple/build/b108-signing-tools.zip
             apple/build/verified-ios-libbox.zip
             apple/build/SHA256SUMS
           if-no-files-found: error
@@ -794,18 +418,18 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: b107-config-studio-candidate
+          name: b108-config-studio-candidate
       - name: Publish verified candidate
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           sha256sum -c SHA256SUMS
-          gh release create "candidate-ios-b107-config-studio-run-$GITHUB_RUN_ID" \
-            SFI-b107-1.14.8-XV-config-studio-unsigned.ipa SFI-b107-1.14.8-XV-config-studio-portable.ipa \
-            b107-signing-tools.zip verified-ios-libbox.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --prerelease --title "SFI b107 — Config Studio transaction and refresh" \
-            --notes "B107 Config Studio: safer profile transactions and batch refresh, compact settings; freshly tested B107 Libbox, 278 native tests required. Apple $APPLE_SHA; core $B107_CORE_SHA. Shared generator semantics unchanged."
+          gh release create "candidate-ios-b108-config-studio-run-$GITHUB_RUN_ID" \
+            SFI-b108-1.14.8-XV-config-studio-unsigned.ipa SFI-b108-1.14.8-XV-config-studio-portable.ipa \
+            b108-signing-tools.zip verified-ios-libbox.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --title "SFI b108 — diagnostics and resilience" \
+            --notes "B108: on-demand DNS/route tracing, connection search, cancellation safety. Reuses accepted B107 Libbox. 283 native tests required. Apple $APPLE_SHA; core $B107_CORE_SHA. Shared generator semantics unchanged."
       # Personal delivery is requested separately only after this exact candidate is accepted.
 
 # B107 runner allocation retry 1: unchanged sources and gates.
