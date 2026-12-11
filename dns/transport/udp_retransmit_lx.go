@@ -24,6 +24,8 @@ package transport
 
 import (
 	"context"
+	"errors"
+	"net"
 	"sync"
 	"time"
 
@@ -100,8 +102,28 @@ func (t *UDPTransport) exchangeAsyncLx(ctx context.Context, message *mDNS.Msg, c
 			}
 		})
 	}
+	// A pool reset (EDNS0 growth or transport reset) can close an otherwise
+	// healthy connection. Retry the first send immediately, with a bounded
+	// budget. Preserve cancellation and the first successful answer.
+	var (
+		resets    int
+		firstSend func(response *mDNS.Msg, err error)
+	)
+	firstSend = func(response *mDNS.Msg, err error) {
+		if errors.Is(err, net.ErrClosed) && attemptCtx.Err() == nil {
+			access.Lock()
+			resend := !finished && resets < limit
+			resets++
+			access.Unlock()
+			if resend {
+				t.multiplexer.ExchangeAsync(attemptCtx, message, firstSend)
+				return
+			}
+		}
+		finish(response, err)
+	}
 	access.Lock()
 	timer = time.AfterFunc(interval, retransmit)
 	access.Unlock()
-	t.multiplexer.ExchangeAsync(attemptCtx, message, finish)
+	t.multiplexer.ExchangeAsync(attemptCtx, message, firstSend)
 }
