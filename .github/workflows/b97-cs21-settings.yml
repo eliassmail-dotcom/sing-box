@@ -807,3 +807,5 @@ jobs:
             --prerelease --title "SFI b107 — Config Studio transaction and refresh" \
             --notes "B107 Config Studio: safer profile transactions and batch refresh, compact settings; freshly tested B107 Libbox, 278 native tests required. Apple $APPLE_SHA; core $B107_CORE_SHA. Shared generator semantics unchanged."
       # Personal delivery is requested separately only after this exact candidate is accepted.
+
+# B107 runner allocation retry 1: unchanged sources and gates.
