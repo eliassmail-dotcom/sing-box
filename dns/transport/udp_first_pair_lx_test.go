@@ -221,3 +221,56 @@ func TestLxDNSClientRetryAfterLostDatagram(t *testing.T) {
 		t.Fatalf("the retry waited %s for the first exchange to time out: nothing asked the server again", retryElapsed.Round(time.Millisecond))
 	}
 }
+
+func waitB107UDPQuery(t *testing.T, ctx context.Context, server *lxFakeUDPDNS) {
+	t.Helper()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for server.received.Load() < 1 {
+		select {
+		case <-ctx.Done():
+			t.Fatal("first DNS query did not reach server")
+		case <-ticker.C:
+		}
+	}
+}
+
+// An EDNS0 size increase resets the shared UDP connection under an active query.
+func TestLxUDPResetUnderInFlightQuery(t *testing.T) {
+	server := lxServeUDPDNS(t, 300*time.Millisecond, 0)
+	transport := lxNewUDPTransport(t, server)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	firstDone := make(chan error, 1)
+	transport.ExchangeAsync(ctx, lxQuery("example.com.", mDNS.TypeA, 0), func(_ *mDNS.Msg, err error) { firstDone <- err })
+	waitB107UDPQuery(t, ctx, server)
+	_, secondErr := transport.Exchange(ctx, lxQuery("example.com.", mDNS.TypeAAAA, 4096))
+	select {
+	case firstErr := <-firstDone:
+		if firstErr != nil || secondErr != nil {
+			t.Fatalf("A=%v AAAA=%v", firstErr, secondErr)
+		}
+	case <-ctx.Done():
+		t.Fatal("first query did not complete")
+	}
+}
+
+// Closing the transport must still end an outstanding query promptly.
+func TestLxUDPCloseUnderInFlightQuery(t *testing.T) {
+	server := lxServeUDPDNS(t, 0, 1<<20)
+	transport := lxNewUDPTransport(t, server)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	transport.ExchangeAsync(ctx, lxQuery("example.com.", mDNS.TypeA, 0), func(_ *mDNS.Msg, err error) { done <- err })
+	waitB107UDPQuery(t, ctx, server)
+	transport.multiplexer.Close()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("query unexpectedly succeeded after close")
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("query still pending after transport close")
+	}
+}
