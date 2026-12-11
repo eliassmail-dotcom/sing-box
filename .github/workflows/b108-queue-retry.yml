@@ -1,0 +1,92 @@
+name: B108 retry queued Xcode application only
+on:
+  push:
+    branches: [ci/b108-queue-retry]
+    paths: ['.github/workflows/b108-queue-retry.yml']
+permissions:
+  actions: write
+  contents: read
+concurrency:
+  group: b108-app-queue-retry
+  cancel-in-progress: false
+jobs:
+  retry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TARGET: '48876723174'
+      EXPECTED_SHA: '736ec461e4572c1d30fa4e73f729f8f6fb071402'
+    steps:
+      - name: Retry only queued application every 30 seconds; retain Libbox
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/actions"
+          run="$api/runs/$TARGET"
+          # The completed Libbox job and artifact belong to attempt 1; during
+          # a partial rerun the latest-attempt job list can be transiently empty.
+          [[ "$(gh api "$api/jobs/149986080161" --jq .conclusion)" == success ]]
+          gh api "$api/artifacts/16523188738" | jq -e --argjson target 48785708178 '.expired == false and .name == "b107-integrated-ios-libbox" and .workflow_run.id == $target' >/dev/null
+          for ((cycle=1; cycle<=45; cycle++)); do
+            info="$(gh api "$run")"
+            jq -e --arg sha "$EXPECTED_SHA" '.head_sha == $sha and .head_branch == "build/b108-diagnostics-delivery"' <<< "$info" >/dev/null
+            app=""
+            for ((wait=0; wait<60; wait++)); do
+              jobs="$(gh api "$run/jobs?filter=latest&per_page=100")"
+              app="$(jq -c '[.jobs[] | select(.name == "build")][0] // empty' <<< "$jobs")"
+              [[ -n "$app" ]] && break
+              sleep 2
+            done
+            [[ -n "$app" ]]
+            state="$(jq -r '.status' <<< "$app")"
+            id="$(jq -r '.id' <<< "$app")"
+            attempt="$(jq -r '.run_attempt' <<< "$info")"
+            echo "Cycle $cycle attempt $attempt app job $id status $state"
+            case "$state" in
+              in_progress) echo "Xcode runner allocated; stop retries"; exit 0 ;;
+              completed) echo "Application already ended; stop retries"; exit 0 ;;
+              queued|pending|waiting) ;;
+              *) echo "Unexpected status; stop safely"; exit 1 ;;
+            esac
+            sleep 30
+            latest="$(gh api "$run/jobs?filter=latest&per_page=100" --jq '.jobs[] | select(.name=="build")')"
+            if [[ "$(jq -r .id <<< "$latest")" != "$id" ]]; then continue; fi
+            state="$(jq -r .status <<< "$latest")"
+            case "$state" in
+              in_progress|completed) echo "Application progressed; stop retries"; exit 0 ;;
+              queued|pending|waiting) ;;
+              *) exit 1 ;;
+            esac
+            # Recheck the exact application job immediately before cancel.
+            current="$(gh api "$api/jobs/$id" --jq .status)"
+            if [[ "$current" != queued && "$current" != pending && "$current" != waiting ]]; then
+              echo "Application changed to $current; stop retries"; exit 0
+            fi
+            gh api -X POST "$run/cancel" --silent
+            for ((wait=0; wait<60; wait++)); do
+              [[ "$(gh api "$run" --jq .status)" == completed ]] && break
+              sleep 2
+            done
+            [[ "$(gh api "$run" --jq .status)" == completed ]]
+            current="$(gh api "$api/jobs/$id" --jq .conclusion)"
+            if [[ "$current" != cancelled ]]; then
+              echo "Application ended with $current; stop retries"; exit 0
+            fi
+            gh api -X POST "$api/jobs/$id/rerun" --silent
+            for ((wait=0; wait<30; wait++)); do
+              next="$(gh api "$run" --jq .run_attempt)"
+              if [[ "$next" -gt "$attempt" ]]; then echo "Rerun accepted: attempt $next"; break; fi
+              sleep 2
+            done
+            [[ "$next" -gt "$attempt" ]]
+            # A new attempt may need a moment to materialize the new job ID.
+            for ((wait=0; wait<30; wait++)); do
+              new="$(gh api "$run/jobs?filter=latest&per_page=100" --jq '.jobs[] | select(.name=="build") | .id')"
+              [[ -n "$new" && "$new" != "$id" ]] && break
+              sleep 2
+            done
+            [[ -n "$new" && "$new" != "$id" ]]
+          done
+          echo "Retry budget exhausted; no runner allocated."
+          exit 1
