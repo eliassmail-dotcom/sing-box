@@ -24,12 +24,21 @@ jobs:
           set -euo pipefail
           api="repos/$GITHUB_REPOSITORY/actions"
           run="$api/runs/$TARGET"
+          # The completed Libbox job and artifact belong to attempt 1; during
+          # a partial rerun the latest-attempt job list can be transiently empty.
+          [[ "$(gh api "$api/jobs/149986080161" --jq .conclusion)" == success ]]
+          gh api "$api/artifacts/16523188738" | jq -e --argjson target "$TARGET" '.expired == false and .name == "b107-integrated-ios-libbox" and .workflow_run.id == $target' >/dev/null
           for ((cycle=1; cycle<=45; cycle++)); do
             info="$(gh api "$run")"
             jq -e --arg sha "$EXPECTED_SHA" '.head_sha == $sha and .head_branch == "build/b107-integrated-delivery"' <<< "$info" >/dev/null
-            jobs="$(gh api "$run/jobs?filter=latest&per_page=100")"
-            jq -e '[.jobs[] | select(.name == "libbox" and .conclusion == "success")] | length == 1' <<< "$jobs" >/dev/null
-            app="$(jq -ce '[.jobs[] | select(.name == "build")][0]' <<< "$jobs")"
+            app=""
+            for ((wait=0; wait<60; wait++)); do
+              jobs="$(gh api "$run/jobs?filter=latest&per_page=100")"
+              app="$(jq -c '[.jobs[] | select(.name == "build")][0] // empty' <<< "$jobs")"
+              [[ -n "$app" ]] && break
+              sleep 2
+            done
+            [[ -n "$app" ]]
             state="$(jq -r '.status' <<< "$app")"
             id="$(jq -r '.id' <<< "$app")"
             attempt="$(jq -r '.run_attempt' <<< "$info")"
@@ -67,7 +76,8 @@ jobs:
             gh api -X POST "$api/jobs/$id/rerun" --silent
             for ((wait=0; wait<30; wait++)); do
               next="$(gh api "$run" --jq .run_attempt)"
-              [[ "$next" -gt "$attempt" ]] && break
+              [[ "$next" -gt "$attempt" ]]
+            echo "Rerun accepted: attempt $next" && break
               sleep 2
             done
             [[ "$next" -gt "$attempt" ]]
