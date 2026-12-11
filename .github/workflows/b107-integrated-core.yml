@@ -7,7 +7,7 @@ permissions:
   contents: read
 concurrency:
   group: yc-b107-core
-  cancel-in-progress: false
+  cancel-in-progress: true
 env:
   GOFLAGS: '-mod=readonly'
 jobs:
@@ -38,8 +38,9 @@ jobs:
           set -euo pipefail
           tags="$(sed -n 's/^LX_TAGS ?= //p' Makefile.lx)"
           test -n "$tags"
-          go test -race -count=1 -timeout=15m -ldflags '-checklinkname=0' -tags "$tags" ./protocol/group/... ./route/... ./daemon/... ./experimental/libbox/... ./dns/... ./protocol/tailscale/...
+          go test -race -count=1 -timeout=15m -ldflags '-checklinkname=0' -tags "$tags" ./protocol/group/... ./route/... ./daemon/... ./experimental/libbox/... ./dns/... ./protocol/tailscale/... ./transport/v2rayhttp/... ./transport/v2raygrpclite/...
           go test -race -count=20 -timeout=10m -ldflags '-checklinkname=0' -tags "$tags" ./protocol/group/ -run '^(TestB105|TestRRCov_fillKeepsTheSlotOfAnAnswerOfTheBatch)'
           go test -race -count=20 -timeout=5m -ldflags '-checklinkname=0' -tags "$tags" ./dns/transport/ -run '^TestLxUDP(Reset|Close)UnderInFlightQuery$'
           go test -count=1 -timeout=5m -ldflags '-checklinkname=0' -tags "$tags" ./daemon/ -run '^TestB105'
+          go test -race -count=20 -timeout=5m -ldflags '-checklinkname=0' -tags "$tags" ./transport/v2rayhttp/ -run '^TestB107'
           git diff --exit-code
