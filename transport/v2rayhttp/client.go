@@ -170,10 +170,16 @@ func (c *Client) dialHTTP2(ctx context.Context) (net.Conn, error) {
 			if handshakeTimedOut.Load() {
 				err = os.ErrDeadlineExceeded
 			}
+			// A failed request will never drain the upload pipe.
+			_ = pipeInReader.CloseWithError(err)
 			conn.Setup(nil, err)
+			cancel()
 		} else if response.StatusCode != 200 {
-			response.Body.Close()
-			conn.Setup(nil, E.New("v2ray-http: unexpected status: ", response.Status))
+			_ = response.Body.Close()
+			err = E.New("v2ray-http: unexpected status: ", response.Status)
+			_ = pipeInReader.CloseWithError(err)
+			conn.Setup(nil, err)
+			cancel()
 		} else {
 			conn.Setup(response.Body, nil)
 		}
