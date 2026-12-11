@@ -1,0 +1,84 @@
+name: R08 OpenWrt B105 lean ARM64 candidate
+on:
+  push:
+    branches: [build/openwrt-r08-b105]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      GOTOOLCHAIN: local
+      CGO_ENABLED: "0"
+      TAGS: with_quic,with_utls,badlinkname,tfogo_checklinkname0,with_xhttp,with_lx_chain,with_clash_api
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: 82ba3e12e7e464ab3448dd4a3de49ba481cb4cda
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 1.26.11
+          cache: false
+      - name: Verify source and initialize pinned dependencies
+        run: |
+          set -eux
+          test "$(git rev-parse HEAD)" = 82ba3e12e7e464ab3448dd4a3de49ba481cb4cda
+          git submodule update --init --recursive submodules/utls submodules/wireguard-go submodules/sing-tun submodules/gvisor
+      - name: Linux URLTest and outbound regression
+        run: |
+          set -eux
+          go test -tags "$TAGS" ./protocol/group ./adapter/outbound ./common/tls
+      - name: Build static ARM64 with accepted R05 lean feature set
+        run: |
+          set -eux
+          mkdir -p dist
+          GOOS=linux GOARCH=arm64 GOARM64=v8.0 make -f Makefile.lx lx-build LX_TAGS="$TAGS" LX_VERSION=1.14.8-xv-b105-r08 LX_OUTPUT=/tmp/sing-box-lean
+          readelf -h /tmp/sing-box-lean | grep AArch64
+          if readelf -l /tmp/sing-box-lean | grep -q INTERP; then exit 1; fi
+          if readelf -d /tmp/sing-box-lean | grep -q NEEDED; then exit 1; fi
+          printf 'core=%s\ntags=%s\nvariant=lean-upx\n' "$(git rev-parse HEAD)" "$TAGS" > dist/BUILD-MANIFEST.txt
+      - name: Pack and verify exact decompressed bytes
+        run: |
+          set -eux
+          sudo apt-get update -qq
+          if apt-cache show upx-ucl >/dev/null 2>&1; then sudo apt-get install -y upx-ucl; else sudo apt-get install -y upx; fi
+          cp /tmp/sing-box-lean dist/sing-box
+          upx --best --lzma dist/sing-box
+          upx -t dist/sing-box
+          upx -d -o /tmp/unpacked dist/sing-box
+          cmp /tmp/sing-box-lean /tmp/unpacked
+          readelf -h dist/sing-box | grep AArch64
+          printf 'original_bytes=%s\npacked_bytes=%s\n' "$(stat -c %s /tmp/sing-box-lean)" "$(stat -c %s dist/sing-box)" > dist/SIZES.txt
+          upx --version > dist/UPX-VERSION.txt
+      - name: Check representative VLESS and transparent inbound configurations
+        run: |
+          set -eux
+          sudo apt-get update -qq
+          sudo apt-get install -y qemu-user
+          python3 - <<'PY'
+          import json,copy
+          base={"inbounds":[{"type":"socks","tag":"socks-in","listen":"127.0.0.1","listen_port":49401},{"type":"tproxy","tag":"tp","listen":"127.0.0.1","listen_port":49402}],"outbounds":[{"type":"vless","tag":"leaf","server":"192.0.2.1","server_port":443,"uuid":"11111111-1111-4111-8111-111111111111","routing_mark":255,"tcp_concurrent":True},{"type":"direct","tag":"direct","routing_mark":255},{"type":"urltest","tag":"pool","outbounds":["leaf"],"passive_guard":True}],"route":{"final":"pool"}}
+          for name in ["plain","xhttp","reality-finalmask"]:
+              c=copy.deepcopy(base)
+              o=c["outbounds"][0]
+              if name=="xhttp": o["transport"]={"type":"xhttp","path":"/","mode":"stream-one"}; o["tls"]={"enabled":True,"server_name":"example.org"}
+              if name=="reality-finalmask":
+                  import base64
+                  o["tls"]={"enabled":True,"server_name":"example.org","utls":{"enabled":True,"fingerprint":"chrome"},"reality":{"enabled":True,"public_key":base64.urlsafe_b64encode(bytes(range(32))).decode().rstrip("="),"short_id":"0123456789abcdef","key_share":"hybrid"},"finalmask_fragment":{"packets":"tlshello","length":"40","delay":"0"}}
+                  c["lx"]={"sniff_guard":{"tls":{"method":"record_fragment"}}}
+              with open(name+".json","w") as f:json.dump(c,f)
+          PY
+          qemu-aarch64 dist/sing-box version | tee dist/VERSION.txt
+          grep -F '1.14.8-xv-b105-r08' dist/VERSION.txt
+          for name in plain xhttp reality-finalmask; do
+            qemu-aarch64 dist/sing-box check -c "$name.json"
+          done
+          (cd dist && sha256sum sing-box SIZES.txt BUILD-MANIFEST.txt UPX-VERSION.txt > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xvcore-r08-b105-lean-upx-candidate
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
