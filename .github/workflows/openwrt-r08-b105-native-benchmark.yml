@@ -48,7 +48,7 @@ jobs:
           test "$(stat -c %s r05/xvcore-original-upx)" = 9310480
           grep -F 'variant=narrow-no-upx' candidate-core/BUILD-MANIFEST.txt
           grep -F 'core=82ba3e12e7e464ab3448dd4a3de49ba481cb4cda' candidate-core/BUILD-MANIFEST.txt
-          chmod +x r05/xvcore-narrow candidate-core/sing-box
+          chmod +x r05/xvcore-original-upx r05/xvcore-narrow candidate-core/sing-box
 
       - name: Native ARM64 PSS/HWM and throughput comparison
         run: |
