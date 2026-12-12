@@ -1,0 +1,68 @@
+name: R08 B105 native ARM64 memory comparison
+on:
+  push:
+    branches:
+      - build/openwrt-r08-b105-native-benchmark
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  native-memory:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - name: Checkout benchmark harness
+        uses: actions/checkout@v5
+        with:
+          path: builder
+
+      - name: Download B105 narrow no-UPX candidate
+        uses: actions/download-artifact@v4
+        with:
+          name: xvcore-r08-b105-narrow-no-upx
+          run-id: 48979045830
+          github-token: ${{ github.token }}
+          path: candidate
+
+      - name: Download accepted R05 production binary
+        uses: actions/download-artifact@v4
+        with:
+          name: xvcore-openwrt-ram-experiment
+          run-id: 46317438798
+          github-token: ${{ github.token }}
+          path: r05
+
+      - name: Verify both binaries and provenance
+        run: |
+          set -eux
+          (cd candidate && sha256sum -c ARTIFACT-SHA256.txt)
+          mkdir -p candidate-core
+          unzip -q candidate/xvcore-r08-b105-narrow-no-upx.zip -d candidate-core
+          (cd candidate-core && sha256sum -c SHA256SUMS)
+          echo '89b47b9e516a7aadfd9d09da46f1b1d65a127de5cccf177076da489bb03b7ef4  r05/xvcore-narrow' | sha256sum -c -
+          test "$(stat -c %s r05/xvcore-narrow)" = 28049534
+          grep -F 'variant=narrow-no-upx' candidate-core/BUILD-MANIFEST.txt
+          grep -F 'core=82ba3e12e7e464ab3448dd4a3de49ba481cb4cda' candidate-core/BUILD-MANIFEST.txt
+          chmod +x r05/xvcore-narrow candidate-core/sing-box
+
+      - name: Native ARM64 PSS/HWM and throughput comparison
+        run: |
+          set -eux
+          python3 builder/openwrt-ram/benchmark.py results r05/xvcore-narrow candidate-core/sing-box
+          {
+            echo "## R08 B105 vs accepted R05 narrow no-UPX — native ARM64"
+            echo ""
+            echo "The benchmark is synthetic native ARM64 evidence, not an AX3000T measurement."
+            echo ""
+            cat results/summary.csv
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xvcore-r08-b105-native-memory-comparison
+          path: results/
+          if-no-files-found: error
+          retention-days: 30
