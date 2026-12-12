@@ -15,8 +15,8 @@ jobs:
     timeout-minutes: 45
     env:
       GH_TOKEN: ${{ github.token }}
-      TARGET: '48902706653'
-      EXPECTED_SHA: '212aca56804df3e6c63670028c8d90b6c608dd83'
+      TARGET: '48903501583'
+      EXPECTED_SHA: '50e5d35dd3b28df88a1c376c8cc31f0e94bed417'
     steps:
       - name: Retry only queued application every 30 seconds; retain Libbox
         shell: bash
