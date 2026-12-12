@@ -1,0 +1,84 @@
+name: R08 B107 native ARM64 memory comparison
+on:
+  push:
+    branches:
+      - build/openwrt-r08-b107-native-benchmark
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  native-memory:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - name: Checkout benchmark harness
+        uses: actions/checkout@v5
+        with:
+          path: builder
+
+      - name: Download B107 narrow no-UPX candidate
+        uses: actions/download-artifact@v4
+        with:
+          name: xvcore-r08-b107-narrow-no-upx
+          run-id: 48980739622
+          github-token: ${{ github.token }}
+          path: b107
+
+      - name: Download B105 narrow no-UPX candidate
+        uses: actions/download-artifact@v4
+        with:
+          name: xvcore-r08-b105-narrow-no-upx
+          run-id: 48979045830
+          github-token: ${{ github.token }}
+          path: b105
+
+      - name: Download accepted R05 production binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: xvcore-openwrt-ram-experiment
+          run-id: 46317438798
+          github-token: ${{ github.token }}
+          path: r05
+
+      - name: Verify all binary provenance and checksums
+        run: |
+          set -euxo pipefail
+          (cd b107 && sha256sum -c ARTIFACT-SHA256.txt)
+          (cd b105 && sha256sum -c ARTIFACT-SHA256.txt)
+          mkdir -p b107-core b105-core
+          unzip -q b107/xvcore-r08-b107-narrow-no-upx.zip -d b107-core
+          unzip -q b105/xvcore-r08-b105-narrow-no-upx.zip -d b105-core
+          (cd b107-core && sha256sum -c SHA256SUMS)
+          (cd b105-core && sha256sum -c SHA256SUMS)
+          echo '1be6372dd69e40ec8fbf4e29b580bc29ba2bc6796e9fccfd4c6d331f192ad364  r05/xvcore-original-upx' | sha256sum -c -
+          echo '89b47b9e516a7aadfd9d09da46f1b1d65a127de5cccf177076da489bb03b7ef4  r05/xvcore-narrow' | sha256sum -c -
+          test "$(stat -c %s r05/xvcore-narrow)" = 28049534
+          test "$(stat -c %s r05/xvcore-original-upx)" = 9310480
+          grep -F 'core=bf88207acf85273619c367de2d5433f6079e026f' b107-core/BUILD-MANIFEST.txt
+          grep -F 'version=1.14.8-xv-b107-r08-narrow' b107-core/BUILD-MANIFEST.txt
+          grep -F 'core=82ba3e12e7e464ab3448dd4a3de49ba481cb4cda' b105-core/BUILD-MANIFEST.txt
+          chmod +x r05/xvcore-original-upx r05/xvcore-narrow b105-core/sing-box b107-core/sing-box
+
+      - name: Native ARM64 PSS/HWM and throughput comparison
+        run: |
+          set -euxo pipefail
+          # R05 UPX is the isolated VLESS fixture server. Only the three no-UPX
+          # client binaries are measured; server process is excluded from PSS.
+          python3 builder/openwrt-ram/benchmark.py results r05/xvcore-original-upx r05/xvcore-narrow b105-core/sing-box b107-core/sing-box
+          {
+            echo "## R05 vs B105 vs B107 — native ARM64"
+            echo ""
+            echo "Synthetic native ARM64 comparison only; not an AX3000T measurement."
+            echo ""
+            cat results/summary.csv
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xvcore-r08-b107-native-memory-comparison
+          path: results/
+          if-no-files-found: error
+          retention-days: 30
