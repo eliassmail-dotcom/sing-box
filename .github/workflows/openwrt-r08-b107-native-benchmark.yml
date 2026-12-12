@@ -61,13 +61,15 @@ jobs:
           grep -F 'version=1.14.8-xv-b107-r08-narrow' b107-core/BUILD-MANIFEST.txt
           grep -F 'core=82ba3e12e7e464ab3448dd4a3de49ba481cb4cda' b105-core/BUILD-MANIFEST.txt
           chmod +x r05/xvcore-original-upx r05/xvcore-narrow b105-core/sing-box b107-core/sing-box
+          mv b105-core/sing-box b105-core/sing-box-b105
+          mv b107-core/sing-box b107-core/sing-box-b107
 
       - name: Native ARM64 PSS/HWM and throughput comparison
         run: |
           set -euxo pipefail
           # R05 UPX is the isolated VLESS fixture server. Only the three no-UPX
           # client binaries are measured; server process is excluded from PSS.
-          python3 builder/openwrt-ram/benchmark.py results r05/xvcore-original-upx r05/xvcore-narrow b105-core/sing-box b107-core/sing-box
+          python3 builder/openwrt-ram/benchmark.py results r05/xvcore-original-upx r05/xvcore-narrow b105-core/sing-box-b105 b107-core/sing-box-b107
           {
             echo "## R05 vs B105 vs B107 — native ARM64"
             echo ""
