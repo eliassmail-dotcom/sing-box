@@ -67,8 +67,6 @@ jobs:
           if readelf -d dist/sing-box | grep -q NEEDED; then echo "dynamic library dependency found"; exit 1; fi
           if readelf -S dist/sing-box | grep -Eq 'UPX[01]'; then echo "UPX sections found in no-UPX candidate"; exit 1; fi
           go version -m dist/sing-box > dist/GO-BUILD-INFO.txt
-          dist/sing-box --version | tee dist/VERSION.txt
-          grep -F "$CORE_VERSION" dist/VERSION.txt
           printf 'binary_bytes=%s\n' "$(stat -c %s dist/sing-box)" > dist/SIZES.txt
           printf 'core=%s\nsource_repo=https://github.com/eliassmail-dotcom/sing-box\ntags=%s\nvariant=narrow-no-upx\nversion=%s\ntarget=linux/arm64\nopenwrt_arch=aarch64_cortex-a53\n' "$CORE_SOURCE_SHA" "$TAGS" "$CORE_VERSION" > dist/BUILD-MANIFEST.txt
           printf 'UPX not used; binary is an unpacked static ELF.\n' > dist/UPX-VERSION.txt
@@ -79,8 +77,8 @@ jobs:
           set -eux
           sudo apt-get update -qq
           sudo apt-get install -y qemu-user
-          qemu-aarch64 dist/sing-box version | tee dist/QEMU-VERSION.txt
-          grep -F "$CORE_VERSION" dist/QEMU-VERSION.txt
+          qemu-aarch64 dist/sing-box version | tee dist/VERSION.txt
+          grep -F "$CORE_VERSION" dist/VERSION.txt
           python3 openwrt-ram/fixture.py qemu dist/sing-box
 
       - name: Verify and package exact candidate
