@@ -110,14 +110,14 @@ jobs:
           with zipfile.ZipFile(archive) as z:
               assert sorted(z.namelist()) == sorted(names)
               binary = z.read("sing-box")
-              assert binary[:5] == b"\\x7fELF\\x02"
-              assert binary[18:20] == b"\\xb7\\x00"
+              assert binary[:5] == b"\x7fELF\x02"
+              assert binary[18:20] == b"\xb7\x00"
               manifest = dict(line.split("=", 1) for line in z.read("BUILD-MANIFEST.txt").decode().splitlines() if "=" in line)
               assert manifest["core"] == "bf88207acf85273619c367de2d5433f6079e026f"
               assert manifest["variant"] == "narrow-no-upx"
               assert len(binary) == int(dict(line.split("=",1) for line in z.read("SIZES.txt").decode().splitlines())["binary_bytes"])
           sha = hashlib.sha256(archive.read_bytes()).hexdigest()
-          (root / "ARTIFACT-SHA256.txt").write_text(f"{sha}  {archive.name}\\n")
+          (root / "ARTIFACT-SHA256.txt").write_text(f"{sha}  {archive.name}\n")
           print(f"candidate_zip_sha256={sha}")
           print(f"candidate_binary_bytes={len(binary)}")
           PY
