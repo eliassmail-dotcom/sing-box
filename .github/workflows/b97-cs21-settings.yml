@@ -1,17 +1,17 @@
-name: YC B108 diagnostics and resilience delivery
+name: YC B109 effective Config Studio delivery
 on:
   push:
-    branches: [build/b108-diagnostics-delivery]
+    branches: [build/b109-effective-studio-delivery]
     paths: ['.github/workflows/b97-cs21-settings.yml']
   workflow_dispatch:
 concurrency:
-  group: yc-b108-diagnostics
+  group: yc-b109-effective-studio
   cancel-in-progress: true
 permissions:
   contents: read
   actions: read
 env:
-  APPLE_SHA: a76f48ba41a00c82c377d1684b0887f4d3511276
+  APPLE_SHA: b104e8e3a31c17f6fe77d290f9e0fa568af38b2a
   B107_CORE_SHA: bf88207acf85273619c367de2d5433f6079e026f
   B107_PREFLIGHT_RUN: '48782983185'
   B105_PREFLIGHT_RUN: '48501051029'
@@ -23,10 +23,10 @@ env:
   SECURITY_RUN: '48045094986'
   SECURITY_GATE: d424fe2033c896d72418e08cb06a6cb78fcd986f
   CORE_PREFLIGHT_RUN: "47146042216"
-  CORE_PREFLIGHT_SHA: f149c7f49283402e414c184a112c5fff995947fa
+  CORE_PREFLIGHT_SHA: f149c7f49289402e414c184a112c5fff995947fa
   YC_BASE: 3199860281c978eadccc82302eda988af0a7750e
   B54_CORE_SHA: 048ec0280668bf2c311bc36888862273c3da429c
-  LOCAL_GENERATOR_SHA: 4e2aeb146888f8a531bdbdb62343dd52c0769a4f
+  LOCAL_GENERATOR_SHA: b104e8e3a31c17f6fe77d290f9e0fa568af38b2a
 jobs:
   verify-core:
     runs-on: ubuntu-latest
@@ -122,12 +122,14 @@ jobs:
           test "$(git rev-parse HEAD)" = "$APPLE_SHA"
           node --test scripts/test_cs2_policy.mjs scripts/test_cs2_topology.mjs scripts/test_cs2_resources.mjs scripts/test_cs2_aggregate.mjs
           node scripts/test_local_generator_v2.mjs
+          node --test scripts/test_b109_effective_graph.mjs
       - name: Check settings implementation syntax and transaction contract
         working-directory: apple
         run: |
           set -euo pipefail
           if command -v swiftc >/dev/null; then
-            swiftc -frontend -parse Library/Network/LXProfileOverrides.swift Library/Database/Profile+Update.swift Library/Database/ProfileManager.swift ApplicationLibrary/Views/Dashboard/Cards/ProfilePickerSheet.swift ApplicationLibrary/Views/Setting/ConfigStudioView.swift ApplicationLibrary/Views/Setting/SettingView.swift ApplicationLibrary/Views/Setting/LocalGeneratorView.swift SFUnitTests/LXProfileOverridesTests.swift ApplicationLibrary/Views/Setting/CS01SubscriptionView.swift ApplicationLibrary/LocalGenerator/CS01Catalog.swift ApplicationLibrary/LocalGenerator/LocalGeneratorEngine.swift SFUnitTests/CS01CatalogTests.swift SFUnitTests/CS012FoundationTests.swift
+            swiftc -typecheck Library/Network/LXEffectiveGraph.swift
+            swiftc -frontend -parse Library/Network/LXEffectiveGraph.swift ApplicationLibrary/Views/Setting/StudioEffectiveGraphEditor.swift SFUnitTests/B109EffectiveGraphTests.swift Library/Network/LXProfileOverrides.swift Library/Database/Profile+Update.swift Library/Database/ProfileManager.swift ApplicationLibrary/Views/Dashboard/Cards/ProfilePickerSheet.swift ApplicationLibrary/Views/Setting/ConfigStudioView.swift ApplicationLibrary/Views/Setting/SettingView.swift ApplicationLibrary/Views/Setting/LocalGeneratorView.swift SFUnitTests/LXProfileOverridesTests.swift ApplicationLibrary/Views/Setting/CS01SubscriptionView.swift ApplicationLibrary/LocalGenerator/CS01Catalog.swift ApplicationLibrary/LocalGenerator/LocalGeneratorEngine.swift SFUnitTests/CS01CatalogTests.swift SFUnitTests/CS012FoundationTests.swift
           fi
           python3 - <<'PY'
           from pathlib import Path
@@ -136,7 +138,10 @@ jobs:
           u=Path('Library/Database/Profile+Update.swift').read_text()
           g=Path('ApplicationLibrary/Views/Setting/LocalGeneratorView.swift').read_text()
           assert 'public var studioEdits:' in s and 'resolvedValue(for edit:' in s
-          assert 'StudioProfileSettingsView()' in v and 'profile.readAsync()' in v
+          e=Path('ApplicationLibrary/Views/Setting/StudioEffectiveGraphEditor.swift').read_text()
+          assert 'StudioEffectiveProfileView()' in v and 'profile.readAsync()' in e
+          assert 'LXEffectiveGraph.edits' in e and 'LibboxCheckConfig(candidate,&validationError)' in e and 'profile.onProfileUpdated()' in e
+          assert 'StudioProfileSettingsView()' in e and 'StudioEffectiveSourceView' in e
           assert 'CS01WorkspaceView()' in v and 'LXRuntimeSettingsView()' in v
           assert 'LibboxCheckConfig(candidate, &error)' in v and 'profile.onProfileUpdated()' in v
           assert 'LXProfileOverrides.apply(remoteContent' in u and 'validateProfileSettings(json, profileID:' in g
@@ -180,6 +185,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$APPLE_SHA"
           node --test scripts/test_cs2_policy.mjs scripts/test_cs2_topology.mjs scripts/test_cs2_resources.mjs scripts/test_cs2_aggregate.mjs
           node scripts/test_local_generator_v2.mjs
+          node --test scripts/test_b109_effective_graph.mjs
       - name: Verify compact Config Studio preserves existing functions
         working-directory: apple
         run: |
@@ -285,7 +291,7 @@ jobs:
           test -s ../apple/Libbox.xcframework/ios-arm64-simulator/Libbox.framework/Libbox
           mkdir -p ../apple/build
           zip -q -r ../apple/build/verified-ios-libbox.zip .
-      - name: Prepare b108 from the verified packaging recipe
+      - name: Prepare b109 from the verified packaging recipe
         working-directory: apple
         run: |
           set -euo pipefail
@@ -295,15 +301,15 @@ jobs:
           s=p.read_text()
           old='CURRENT_PROJECT_VERSION = 51;'
           assert s.count(old)>=10
-          p.write_text(s.replace(old,'CURRENT_PROJECT_VERSION = 108;'))
+          p.write_text(s.replace(old,'CURRENT_PROJECT_VERSION = 109;'))
           p=Path('scripts/build_b51_ios.sh')
           s=p.read_text()
           assert s.count('build=51')==1 and s.count('--build 51')==2
-          s=s.replace('build=51','build=108').replace('--build 51','--build 108')
-          s=s.replace('SFI-b51-LX37-','SFI-b108-1.14.8-XV-config-studio-').replace('b51-signing-tools.zip','b108-signing-tools.zip')
-          s=s.replace("'VPNStartupWaitPolicyTests']", "'VPNStartupWaitPolicyTests', 'LocalGeneratorEngineTests', 'IOSOTAUpdateTests', 'TUNSettingsReuseTests', 'CS01CatalogTests', 'VPNFieldRegressionTests', 'CS011ArchitectureTests', 'XVEdgeSwipePolicyTests', 'VPNLifecycleStage2Tests', 'CS012FoundationTests', 'B108DiagnosticsTests']")
+          s=s.replace('build=51','build=109').replace('--build 51','--build 109')
+          s=s.replace('SFI-b51-LX37-','SFI-b109-1.14.8-XV-config-studio-').replace('b51-signing-tools.zip','b109-signing-tools.zip')
+          s=s.replace("'VPNStartupWaitPolicyTests']", "'VPNStartupWaitPolicyTests', 'LocalGeneratorEngineTests', 'IOSOTAUpdateTests', 'TUNSettingsReuseTests', 'CS01CatalogTests', 'VPNFieldRegressionTests', 'CS011ArchitectureTests', 'XVEdgeSwipePolicyTests', 'VPNLifecycleStage2Tests', 'CS012FoundationTests', 'B108DiagnosticsTests', 'B109EffectiveGraphTests']")
           assert s.count('coreVersion="LX.37"')==1
-          s=s.replace('coreVersion="LX.37"', 'coreVersion="1.14.8-xv-b107", coreFrameworkRun=int(os.environ["CORE_FRAMEWORK_RUN"]), upstreamSyncCommit=os.environ["SYNC_SHA"], b54CoreCommit=os.environ["B54_CORE_SHA"], localGeneratorVersion="2.0.0+cs2-b103", localGeneratorSource=os.environ["LOCAL_GENERATOR_SHA"]')
+          s=s.replace('coreVersion="LX.37"', 'coreVersion="1.14.8-xv-b107", coreFrameworkRun=int(os.environ["CORE_FRAMEWORK_RUN"]), upstreamSyncCommit=os.environ["SYNC_SHA"], b54CoreCommit=os.environ["B54_CORE_SHA"], localGeneratorVersion="2.0.0+cs2-b109", localGeneratorSource=os.environ["LOCAL_GENERATOR_SHA"]')
           # Reuse the proven recipe; split the native gates and packaging.
           summary = s.index('xcrun xcresulttool get test-results summary')
           archive = s.index('xcodebuild archive -quiet', summary)
@@ -337,17 +343,17 @@ jobs:
           xcodebuild build-for-testing -quiet -skipPackagePluginValidation \
             -clonedSourcePackagesDirPath "$PWD/build/SourcePackages" -disableAutomaticPackageResolution \
             -scheme SFI -configuration Debug -derivedDataPath "$PWD/build/DerivedData" -destination 'generic/platform=iOS Simulator' ARCHS=arm64 CODE_SIGN_IDENTITY=-
-      - name: Run all 283 native tests (two isolated hosts, one warm simulator)
+      - name: Run all 289 native tests (two isolated hosts, one warm simulator)
         working-directory: apple
         run: |
           set -euo pipefail
-          python3 -u scripts/run_release_ios_tests.py --expected-tests 283
+          python3 -u scripts/run_release_ios_tests.py --expected-tests 289
           bash scripts/verify_release_ios_tests.sh
       - name: Upload XCTest evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: b108-config-studio-xctest
+          name: b109-config-studio-xctest
           path: |
             apple/build/B51.xcresult
             apple/build/CI-*.xcresult
@@ -369,14 +375,14 @@ jobs:
           python3 - <<'PY'
           import zipfile, plistlib
           from pathlib import Path
-          for ipa in Path('build').glob('SFI-b108-*.ipa'):
+          for ipa in Path('build').glob('SFI-b109-*.ipa'):
               with zipfile.ZipFile(ipa) as z:
                   bundles = [p for p in z.namelist() if p.startswith('Payload/') and (p.endswith('.app/Info.plist') or p.endswith('.appex/Info.plist'))]
                   assert any(p.count('/')==2 and p.endswith('.app/Info.plist') for p in bundles), ipa
                   for p in bundles:
                       info = plistlib.loads(z.read(p))
-                      assert str(info.get('CFBundleVersion')) == '108', (ipa.name, p, info.get('CFBundleVersion'))
-                  print(ipa.name, 'all', len(bundles), 'app/extension build numbers verified: 108')
+                      assert str(info.get('CFBundleVersion')) == '109', (ipa.name, p, info.get('CFBundleVersion'))
+                  print(ipa.name, 'all', len(bundles), 'app/extension build numbers verified: 109')
                   found = []
                   for p in z.namelist():
                       if '/PlugIns/' not in p or not p.endswith('.appex/Info.plist'):
@@ -390,16 +396,16 @@ jobs:
                       found.append(executable)
                   assert len(found) == 1, (ipa, found)
                   print(ipa, found[0], 'First-Light marker linked')
-          assert len(list(Path('build').glob('SFI-b108-*.ipa'))) == 2
+          assert len(list(Path('build').glob('SFI-b109-*.ipa'))) == 2
           PY
       - name: Upload verified IPA
         uses: actions/upload-artifact@v4
         with:
-          name: b108-config-studio-candidate
+          name: b109-config-studio-candidate
           path: |
-            apple/build/SFI-b108-1.14.8-XV-config-studio-unsigned.ipa
-            apple/build/SFI-b108-1.14.8-XV-config-studio-portable.ipa
-            apple/build/b108-signing-tools.zip
+            apple/build/SFI-b109-1.14.8-XV-config-studio-unsigned.ipa
+            apple/build/SFI-b109-1.14.8-XV-config-studio-portable.ipa
+            apple/build/b109-signing-tools.zip
             apple/build/verified-ios-libbox.zip
             apple/build/SHA256SUMS
           if-no-files-found: error
@@ -418,18 +424,18 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: b108-config-studio-candidate
+          name: b109-config-studio-candidate
       - name: Publish verified candidate
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           sha256sum -c SHA256SUMS
-          gh release create "candidate-ios-b108-config-studio-run-$GITHUB_RUN_ID" \
-            SFI-b108-1.14.8-XV-config-studio-unsigned.ipa SFI-b108-1.14.8-XV-config-studio-portable.ipa \
-            b108-signing-tools.zip verified-ios-libbox.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --prerelease --title "SFI b108 — diagnostics and resilience" \
-            --notes "B108: on-demand DNS/route tracing, connection search, cancellation safety. Reuses accepted B107 Libbox. 283 native tests required. Apple $APPLE_SHA; core $B107_CORE_SHA. Shared generator semantics unchanged."
+          gh release create "candidate-ios-b109-config-studio-run-$GITHUB_RUN_ID" \
+            SFI-b109-1.14.8-XV-config-studio-unsigned.ipa SFI-b109-1.14.8-XV-config-studio-portable.ipa \
+            b109-signing-tools.zip verified-ios-libbox.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --title "SFI b109 — diagnostics and resilience" \
+            --notes "B109: actual editable profile graph, existing SRS, DNS and ordered rules, guarded refresh, no-op parity. Reuses accepted B107 Libbox. 289 native tests required. Apple $APPLE_SHA; core $B107_CORE_SHA."
       # Personal delivery is requested separately only after this exact candidate is accepted.
 
 # B107 runner allocation retry 1: unchanged sources and gates.
