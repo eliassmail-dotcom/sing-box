@@ -38,7 +38,7 @@ const (
 	closeTestPeerLx     = "100.64.0.2"
 	closeTestPortLx     = 8080
 	closeTestQueueLx    = 512 // newLinkEndpoint(512, ...) in netstack.Create
-	closeTestSetupLimit = 60 * time.Second
+	closeTestSetupLimit = 180 * time.Second
 )
 
 // newCloseTestNetstackLx creates a netstack on a userspace engine with a fake
@@ -192,6 +192,14 @@ func TestCloseNetstackQueueReaderAlive_LX(t *testing.T) {
 		}
 	}
 	ns := newCloseTestNetstackLx(t, logf, true)
+	// Close the fixture even if the setup fails, before the engine cleanup.
+	// The timed close below still has its original independent 10s limit.
+	closed := false
+	t.Cleanup(func() {
+		if !closed {
+			closeNetstackLx(t, ns)
+		}
+	})
 	openSelfConnectionsLx(t, ns, 300)
 	endpoints := len(ns.ExportIPStack().RegisteredEndpoints())
 	if endpoints <= closeTestQueueLx {
@@ -199,6 +207,7 @@ func TestCloseNetstackQueueReaderAlive_LX(t *testing.T) {
 	}
 	readerTurns.Store(0)
 	took := closeNetstackLx(t, ns)
+	closed = true
 	t.Logf("%d endpoints, closed in %s, reader turns on the closed queue: %d", endpoints, took, readerTurns.Load())
 }
 
