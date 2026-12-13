@@ -518,7 +518,9 @@ jobs:
           ruby -ryaml -e 'print YAML.load_file(ARGV[0]).fetch("jobs").fetch("build").fetch("steps").find { |s| s["name"] == "Isolate upstream UDP test fixture from asynchronous pool repair" }.fetch("run")' "$RUNNER_TEMP/b50.yaml" > "$RUNNER_TEMP/udp-fixture.sh"
           # LX.38 incorporates the pool repair isolation in source; do not apply it twice.
           grep -q 'heal.holdRound()' protocol/group/urltest_rr_udp_lx_test.go
-          go test -race -count=1 -timeout=12m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./adapter/outbound/ ./common/lxsniffguard/ ./common/dialer/ ./common/urltest/ ./common/tls/... ./common/sniff/... ./experimental/clashapi/... ./protocol/tailscale/... ./option/ ./route/... ./protocol/group/... ./protocol/vless/ ./protocol/chain/ ./transport/v2rayxhttp/ ./transport/v2rayquic/ ./common/finalmask/... ./experimental/libbox/... ./service/oomkiller/... ./common/lxtrace/... ./common/srs/... ./dns/ ./daemon/ ./dns/transport/ ./protocol/dns/ ./protocol/http/ ./protocol/mixed/ ./protocol/socks/ ./protocol/tun/ ./common/stun/ ./common/lxhandshake/
+          # Isolate the heavy 300-connection netstack fixture from concurrent package builds/tests on macOS.
+          go test -race -count=1 -timeout=12m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./protocol/tailscale/...
+          go test -race -count=1 -timeout=12m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./adapter/outbound/ ./common/lxsniffguard/ ./common/dialer/ ./common/urltest/ ./common/tls/... ./common/sniff/... ./experimental/clashapi/... ./option/ ./route/... ./protocol/group/... ./protocol/vless/ ./protocol/chain/ ./transport/v2rayxhttp/ ./transport/v2rayquic/ ./common/finalmask/... ./experimental/libbox/... ./service/oomkiller/... ./common/lxtrace/... ./common/srs/... ./dns/ ./daemon/ ./dns/transport/ ./protocol/dns/ ./protocol/http/ ./protocol/mixed/ ./protocol/socks/ ./protocol/tun/ ./common/stun/ ./common/lxhandshake/
           git diff --exit-code
       - name: B104 SRS mmap and grpclite regression gates
         shell: bash
