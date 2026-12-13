@@ -18,8 +18,8 @@ env:
   B105_PREFLIGHT_SHA: 58e4ced8dbec487c2dd304a59e6a716b6525ae5e
   B105_REVIEWED_SOURCE: d47b64093f4ef2ad43860a398a7208ecb5a1d640
   CORE_FRAMEWORK_RUN: ${{ github.run_id }}
-  B110_CORE_SHA: 44c63ec2167a9fdefda0a67641ab5cddea76ed84
-  B110_PREFLIGHT_RUN: '49112178966'
+  B110_CORE_SHA: a166c9e16598e37909b773b91123df19c82c6652
+  B110_PREFLIGHT_RUN: '49119262705'
   B104_CORE_SHA: 3f7e6d563fa7e7b45e63a7aff29ba51a9657a9ae
   SYNC_SHA: 2c44f48f4f519489526f0c5d77923b28ffeff44a
   SECURITY_RUN: '48045094986'
@@ -519,7 +519,8 @@ jobs:
           # LX.38 incorporates the pool repair isolation in source; do not apply it twice.
           grep -q 'heal.holdRound()' protocol/group/urltest_rr_udp_lx_test.go
           # Isolate the heavy 300-connection netstack fixture from concurrent package builds/tests on macOS.
-          go test -race -count=1 -timeout=12m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./protocol/tailscale/...
+          go test -race -v -count=1 -timeout=12m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./protocol/tailscale/... -run '^TestCloseNetstackQueue'
+          go test -race -v -count=1 -timeout=12m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./protocol/tailscale/... -skip '^TestCloseNetstackQueue'
           go test -race -count=1 -timeout=12m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./adapter/outbound/ ./common/lxsniffguard/ ./common/dialer/ ./common/urltest/ ./common/tls/... ./common/sniff/... ./experimental/clashapi/... ./option/ ./route/... ./protocol/group/... ./protocol/vless/ ./protocol/chain/ ./transport/v2rayxhttp/ ./transport/v2rayquic/ ./common/finalmask/... ./experimental/libbox/... ./service/oomkiller/... ./common/lxtrace/... ./common/srs/... ./dns/ ./daemon/ ./dns/transport/ ./protocol/dns/ ./protocol/http/ ./protocol/mixed/ ./protocol/socks/ ./protocol/tun/ ./common/stun/ ./common/lxhandshake/
           git diff --exit-code
       - name: B104 SRS mmap and grpclite regression gates
