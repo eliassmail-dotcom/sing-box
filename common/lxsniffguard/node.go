@@ -83,8 +83,10 @@ func (n *Node) settle(ctx context.Context, attempt *Attempt, err error) *forcedD
 		return nil
 	}
 	// A canceled caller (including a losing concurrent dial) is not evidence
-	// of interference. Release any pending pair without consuming its outcome.
-	if errors.Is(err, context.Canceled) || (err != nil && errors.Is(ctx.Err(), context.Canceled)) {
+	// of interference. An explicit internal deadline cause, however, is a
+	// probe timeout: preserve the pending pair for the next attempt.
+	probeTimeout := errors.Is(context.Cause(ctx), context.DeadlineExceeded)
+	if !probeTimeout && (errors.Is(err, context.Canceled) || (err != nil && errors.Is(ctx.Err(), context.Canceled))) {
 		if m.pair != nil {
 			m.pair.taken = false
 		}

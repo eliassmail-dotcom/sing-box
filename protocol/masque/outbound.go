@@ -689,7 +689,7 @@ func (o *Outbound) connect(ctx context.Context, network string) (io.Closer, masq
 	// late success is closed. The leg still carries its own handshake budget —
 	// on paths where contexts are honoured it yields a clean early error, and
 	// the fallback then starts before the timer.
-	h3Ctx, h3Cancel := context.WithCancel(ctx)
+	h3Ctx, h3Cancel := context.WithCancelCause(ctx)
 	type legOutcome struct {
 		closer io.Closer
 		ipConn masque.IpConn
@@ -704,7 +704,7 @@ func (o *Outbound) connect(ctx context.Context, network string) (io.Closer, masq
 		// Consume the leg's eventual result without anybody waiting on it.
 		go func() {
 			outcome := <-h3Done
-			h3Cancel()
+			h3Cancel(nil)
 			if outcome.err == nil {
 				o.logger.Debug("masque: late h3 tunnel to ", o.server, " discarded (h2 already won)")
 				_ = outcome.closer.Close()
@@ -727,7 +727,7 @@ func (o *Outbound) connect(ctx context.Context, network string) (io.Closer, masq
 	select {
 	case outcome := <-h3Done:
 		h3Returned = true
-		h3Cancel()
+		h3Cancel(nil)
 		if outcome.err == nil {
 			o.rememberNetwork("h3")
 			return outcome.closer, outcome.ipConn, "h3", nil
@@ -744,9 +744,11 @@ func (o *Outbound) connect(ctx context.Context, network string) (io.Closer, masq
 		// Leg still running — possibly wedged. Abandon it, do not wait.
 		h3Err = E.New("h3 handshake exceeded ", o.autoH3Delay)
 		o.logger.InfoContext(ctx, "masque: ", h3Err, " to ", o.server, "; falling back to h2 (h3 attempt abandoned)")
-		h3Cancel()
+		// An internally exhausted H3 budget is evidence for Sniff Guard,
+		// unlike cancellation of the parent connection.
+		h3Cancel(context.DeadlineExceeded)
 	case <-ctx.Done():
-		h3Cancel()
+		h3Cancel(nil)
 		drainH3()
 		return nil, nil, "h3", ctx.Err()
 	}
@@ -780,7 +782,7 @@ func (o *Outbound) connect(ctx context.Context, network string) (io.Closer, masq
 	if !h3Returned {
 		select {
 		case outcome := <-h3Done:
-			h3Cancel()
+			h3Cancel(nil)
 			if outcome.err == nil {
 				o.rememberNetwork("h3")
 				return outcome.closer, outcome.ipConn, "h3", nil
