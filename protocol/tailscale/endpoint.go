@@ -465,7 +465,7 @@ func (t *Endpoint) postStart(scope *adapter.Scope) error {
 	if err != nil {
 		return err
 	}
-	scope.Add(t.server.Close)
+	scope.Add(t.closeServerLx) // lx: SPEC 178
 	if t.network.InterfaceMonitor() != nil {
 		netMon := t.server.Sys().NetMon.Get()
 		interfaceFinder := t.network.InterfaceFinder()
@@ -559,7 +559,7 @@ func (t *Endpoint) postStart(scope *adapter.Scope) error {
 				source := M.SocksaddrFrom(src.Addr(), src.Port())
 				destination := M.SocksaddrFrom(dst.Addr(), dst.Port())
 				packetConn := bufio.NewUnbindPacketConnWithAddr(conn, destination)
-				t.NewPacketConnectionEx(ctx, packetConn, source, destination, nil)
+				t.newInboundPacketConnectionLx(ctx, packetConn, source, destination) // lx: SPEC 179
 			}, true
 		}
 	}
