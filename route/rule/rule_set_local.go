@@ -54,7 +54,7 @@ func NewLocalRuleSet(ctx context.Context, logger logger.Logger, tag string, opti
 			return nil, err
 		}
 		ruleSet.path = filePath
-		err := ruleSet.reloadFile()
+		err = ruleSet.reloadFile()
 		if err != nil {
 			return nil, err
 		}
