@@ -48,3 +48,5 @@ jobs:
           go test -race -count=3 -timeout=5m -ldflags '-checklinkname=0' -tags "$tags" ./route/ -run '^TestLxHalfClose'
           go mod verify
           git diff --exit-code
+
+# Recheck Actions after maintainer re-enablement.
