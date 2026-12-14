@@ -45,5 +45,6 @@ jobs:
           go test -race -count=20 -timeout=5m -ldflags '-checklinkname=0' -tags "$tags" ./transport/v2rayhttp/ -run '^TestB107'
           go test -race -count=10 -timeout=5m -ldflags '-checklinkname=0' -tags "$tags" ./protocol/wireguard/ -run '^TestManagerStart_rebuildWaitingOnBudget$'
           go test -race -count=1 -timeout=5m -ldflags '-checklinkname=0' -tags "$tags" ./protocol/openvpn/...
+          go test -race -count=3 -timeout=5m -ldflags '-checklinkname=0' -tags "$tags" ./route/ -run '^TestLxHalfClose'
           go mod verify
           git diff --exit-code
