@@ -1,4 +1,4 @@
-name: B111 stage 1 SPEC 186 and B110 regression
+name: B111 core checkpoint 2 safety and platform compatibility
 on:
   push:
     branches: [build/b111-integrated-core]
@@ -46,6 +46,7 @@ jobs:
           go test -race -count=10 -timeout=5m -ldflags '-checklinkname=0' -tags "$tags" ./protocol/wireguard/ -run '^TestManagerStart_rebuildWaitingOnBudget$'
           go test -race -count=1 -timeout=5m -ldflags '-checklinkname=0' -tags "$tags" ./protocol/openvpn/...
           go test -race -count=3 -timeout=5m -ldflags '-checklinkname=0' -tags "$tags" ./route/ -run '^TestLxHalfClose'
+          go test -race -count=1 -timeout=5m -ldflags '-checklinkname=0' -tags "$tags,with_lx_idle_suspend" ./route/... ./protocol/wireguard/...
           go mod verify
           git diff --exit-code
 
