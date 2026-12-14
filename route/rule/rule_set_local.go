@@ -2,8 +2,6 @@ package rule
 
 import (
 	"context"
-	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -51,8 +49,10 @@ func NewLocalRuleSet(ctx context.Context, logger logger.Logger, tag string, opti
 			return nil, err
 		}
 	} else {
-		filePath := filemanager.BasePath(ctx, strings.ReplaceAll(options.LocalOptions.Path, C.RuleSetTagPlaceholder, tag))
-		filePath, _ = filepath.Abs(filePath)
+		filePath, err := safeRuleSetPath(ctx, options.LocalOptions.Path, tag)
+		if err != nil {
+			return nil, err
+		}
 		ruleSet.path = filePath
 		err := ruleSet.reloadFile()
 		if err != nil {

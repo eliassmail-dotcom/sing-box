@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"io"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -63,8 +62,12 @@ func NewRemoteRuleSet(ctx context.Context, logger logger.ContextLogger, tag stri
 	}
 	var initialPath string
 	if options.RemoteOptions.InitialPath != "" {
-		initialPath = filemanager.BasePath(ctx, strings.ReplaceAll(options.RemoteOptions.InitialPath, C.RuleSetTagPlaceholder, tag))
-		initialPath, _ = filepath.Abs(initialPath)
+		var err error
+		initialPath, err = safeRuleSetPath(ctx, options.RemoteOptions.InitialPath, tag)
+		if err != nil {
+			cancel()
+			return nil, err
+		}
 	}
 	url := strings.ReplaceAll(options.RemoteOptions.URL, C.RuleSetTagPlaceholder, tag)
 	ruleSet := &RemoteRuleSet{
