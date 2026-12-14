@@ -1,12 +1,12 @@
-name: B110 integrated core regression
+name: B111 stage 1 SPEC 186 and B110 regression
 on:
   push:
-    branches: [build/b110-integrated-core]
+    branches: [build/b111-integrated-core]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: yc-b110-core
+  group: yc-b111-core
   cancel-in-progress: true
 env:
   GOFLAGS: '-mod=readonly'
@@ -27,8 +27,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git merge-base bf88207acf85273619c367de2d5433f6079e026f HEAD)" = bf88207acf85273619c367de2d5433f6079e026f
-          mapfile -t files < <(git diff --name-only bf88207acf85273619c367de2d5433f6079e026f HEAD -- '*.go')
+          test "$(git merge-base a166c9e16598e37909b773b91123df19c82c6652 HEAD)" = a166c9e16598e37909b773b91123df19c82c6652
+          mapfile -t files < <(git diff --name-only a166c9e16598e37909b773b91123df19c82c6652 HEAD -- '*.go')
           if (("${#files[@]}")); then
             test -z "$(gofmt -l "${files[@]}")"
           fi
@@ -44,5 +44,7 @@ jobs:
           go test -count=1 -timeout=5m -ldflags '-checklinkname=0' -tags "$tags" ./daemon/ -run '^TestB105'
           go test -race -count=20 -timeout=5m -ldflags '-checklinkname=0' -tags "$tags" ./transport/v2rayhttp/ -run '^TestB107'
           go test -race -count=10 -timeout=5m -ldflags '-checklinkname=0' -tags "$tags" ./protocol/wireguard/ -run '^TestManagerStart_rebuildWaitingOnBudget$'
+          go test -race -count=1 -timeout=5m -ldflags '-checklinkname=0' -tags "$tags" ./protocol/openvpn/...
+          go test -race -count=3 -timeout=5m -ldflags '-checklinkname=0' -tags "$tags" ./route/ -run '^TestLxHalfClose'
           go mod verify
           git diff --exit-code
