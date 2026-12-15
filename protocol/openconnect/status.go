@@ -3,6 +3,7 @@ package openconnect
 import (
 	"context"
 	"net/http"
+	"os"
 	"slices"
 
 	"github.com/sagernet/sing-box/adapter"
@@ -15,8 +16,15 @@ var _ adapter.OpenConnectEndpoint = (*Endpoint)(nil)
 
 func (e *Endpoint) OpenConnectStatus() adapter.OpenConnectStatus {
 	var status adapter.OpenConnectStatus
+	session := e.activeSession.Load()
+	if e.disabled.Load() {
+		return adapter.OpenConnectStatus{State: adapter.OpenConnectStateDisabled}
+	}
+	if session == nil {
+		return adapter.OpenConnectStatus{State: adapter.OpenConnectStateConnecting}
+	}
 	clientState := e.state.Load()
-	authChallenge := e.client.PendingAuthChallenge()
+	authChallenge := session.client.PendingAuthChallenge()
 	e.statusAccess.Lock()
 	status.Error = e.terminalError
 	e.statusAccess.Unlock()
@@ -69,7 +77,7 @@ func (e *Endpoint) OpenConnectStatus() adapter.OpenConnectStatus {
 		status.State = adapter.OpenConnectStateAuthPending
 	case status.Error != "":
 		status.State = adapter.OpenConnectStateError
-	case clientState.started && clientState.tunnelConfigured && e.client.Ready():
+	case clientState.started && clientState.tunnelConfigured && session.client.Ready():
 		status.State = adapter.OpenConnectStateConnected
 		tunnelInfo := clientState.tunnelInfo
 		tunnelInfo.IPv4 = slices.Clone(tunnelInfo.IPv4)
@@ -78,6 +86,12 @@ func (e *Endpoint) OpenConnectStatus() adapter.OpenConnectStatus {
 		status.TunnelInfo = &tunnelInfo
 	default:
 		status.State = adapter.OpenConnectStateConnecting
+	}
+	if !e.sessionCurrent(session) {
+		if e.disabled.Load() {
+			return adapter.OpenConnectStatus{State: adapter.OpenConnectStateDisabled}
+		}
+		return adapter.OpenConnectStatus{State: adapter.OpenConnectStateConnecting}
 	}
 	return status
 }
@@ -108,11 +122,19 @@ func (e *Endpoint) CompleteAuthChallenge(challengeID string, response adapter.Op
 		}
 		authResponse.Browser = browserResult
 	}
-	return e.client.CompleteAuthChallenge(challengeID, authResponse)
+	session := e.activeSession.Load()
+	if !e.sessionCurrent(session) {
+		return os.ErrClosed
+	}
+	return session.client.CompleteAuthChallenge(challengeID, authResponse)
 }
 
 func (e *Endpoint) CancelAuthChallenge(challengeID string) error {
-	return e.client.CancelAuthChallenge(challengeID)
+	session := e.activeSession.Load()
+	if !e.sessionCurrent(session) {
+		return os.ErrClosed
+	}
+	return session.client.CancelAuthChallenge(challengeID)
 }
 
 func (e *Endpoint) notifyStatusUpdated() {
@@ -126,18 +148,24 @@ func (e *Endpoint) notifyStatusUpdatedLocked() {
 	e.statusUpdated = make(chan struct{})
 }
 
-func (e *Endpoint) setTerminalError(err error) {
+func (e *Endpoint) setSessionErrorYC(session *endpointSessionYC, err error) {
 	e.statusAccess.Lock()
-	e.terminalError = err.Error()
-	e.notifyStatusUpdatedLocked()
-	e.statusAccess.Unlock()
+	defer e.statusAccess.Unlock()
+	if e.sessionCurrent(session) {
+		e.terminalError = err.Error()
+		e.notifyStatusUpdatedLocked()
+	}
 }
 
-func (e *Endpoint) watchAuthForms(ctx context.Context) {
+func (e *Endpoint) watchAuthForms(session *endpointSessionYC) {
+	ctx := session.ctx
 	var loggedAuthChallengeID string
 	for {
-		authChallengeUpdated := e.client.AuthChallengeUpdated()
-		authChallenge := e.client.PendingAuthChallenge()
+		if !e.sessionCurrent(session) {
+			return
+		}
+		authChallengeUpdated := session.client.AuthChallengeUpdated()
+		authChallenge := session.client.PendingAuthChallenge()
 		if authChallenge != nil && authChallenge.ID != loggedAuthChallengeID {
 			loggedAuthChallengeID = authChallenge.ID
 			if authChallenge.Browser != nil {
@@ -155,11 +183,16 @@ func (e *Endpoint) watchAuthForms(ctx context.Context) {
 	}
 }
 
-func (e *Endpoint) watchActiveTransport(ctx context.Context) {
+func (e *Endpoint) watchActiveTransport(session *endpointSessionYC) {
+	ctx := session.ctx
 	for {
-		transportUpdated := e.client.ActiveTransportUpdated()
-		transport := e.client.ActiveTransport()
+		transportUpdated := session.client.ActiveTransportUpdated()
+		transport := session.client.ActiveTransport()
 		e.stateAccess.Lock()
+		if !e.sessionCurrent(session) {
+			e.stateAccess.Unlock()
+			return
+		}
 		e.updateState(func(state *clientState) {
 			state.tunnelInfo.Transport = transport
 		})

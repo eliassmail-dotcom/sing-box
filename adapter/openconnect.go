@@ -10,6 +10,7 @@ const (
 	OpenConnectStateAuthPending = "auth-pending"
 	OpenConnectStateConnected   = "connected"
 	OpenConnectStateError       = "error"
+	OpenConnectStateDisabled    = "disabled"
 )
 
 type OpenConnectEndpoint interface {

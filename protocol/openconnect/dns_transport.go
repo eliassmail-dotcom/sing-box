@@ -107,7 +107,7 @@ func (t *DNSTransport) Start(stage adapter.StartStage, scope *adapter.Scope) err
 	})
 	t.dialer = openConnectEndpoint
 	state := openConnectEndpoint.state.Load()
-	if state.started && state.tunnelConfigured && openConnectEndpoint.client.Ready() {
+	if state.started && state.tunnelConfigured && openConnectEndpoint.clientReadyYC() {
 		t.updateConfiguration(state.configuration)
 	}
 	openConnectEndpoint.dnsTransportAccess.Unlock()
@@ -270,6 +270,10 @@ func (t *DNSTransport) Exchange(ctx context.Context, message *mDNS.Msg) (*mDNS.M
 }
 
 func (t *DNSTransport) ExchangeAsync(ctx context.Context, message *mDNS.Msg, callback func(response *mDNS.Msg, err error)) {
+	if endpoint, ok := t.dialer.(*Endpoint); ok && !endpoint.Enabled() {
+		callback(nil, os.ErrClosed)
+		return
+	}
 	if len(message.Question) != 1 {
 		callback(nil, os.ErrInvalid)
 		return

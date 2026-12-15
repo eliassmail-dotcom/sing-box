@@ -1,12 +1,12 @@
-name: B112 core regression and WireGuard recovery
+name: B113 OpenConnect manual runtime regression
 on:
   push:
-    branches: [build/b112-integrated-core]
+    branches: [build/b113-endpoint-runtime]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: yc-b112-core
+  group: yc-b113-endpoint-runtime
   cancel-in-progress: true
 env:
   GOFLAGS: '-mod=readonly'
@@ -27,8 +27,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git merge-base 67ab1bd43a70f743cdbeab1a31124ed78c29af11 HEAD)" = 67ab1bd43a70f743cdbeab1a31124ed78c29af11
-          mapfile -t files < <(git diff --name-only 67ab1bd43a70f743cdbeab1a31124ed78c29af11 HEAD -- '*.go')
+          test "$(git merge-base a94e9b89ae2a13c4127bc62dec4766502e689655 HEAD)" = a94e9b89ae2a13c4127bc62dec4766502e689655
+          mapfile -t files < <(git diff --name-only a94e9b89ae2a13c4127bc62dec4766502e689655 HEAD -- '*.go')
           if (("${#files[@]}")); then
             gofmt -d "${files[@]}"
             test -z "$(gofmt -l "${files[@]}")"
@@ -45,7 +45,7 @@ jobs:
           go test -count=1 -timeout=5m -ldflags '-checklinkname=0' -tags "$tags" ./daemon/ -run '^TestB105'
           go test -race -count=20 -timeout=5m -ldflags '-checklinkname=0' -tags "$tags" ./transport/v2rayhttp/ -run '^TestB107'
           go test -race -count=10 -timeout=5m -ldflags '-checklinkname=0' -tags "$tags" ./protocol/wireguard/ -run '^TestManagerStart_rebuildWaitingOnBudget$'
-          go test -race -count=1 -timeout=5m -ldflags '-checklinkname=0' -tags "$tags" ./protocol/openvpn/...
+          go test -race -count=1 -timeout=5m -ldflags '-checklinkname=0' -tags "$tags" ./protocol/openvpn/... ./protocol/openconnect/... ./transport/openconnect/...
           go test -race -count=3 -timeout=5m -ldflags '-checklinkname=0' -tags "$tags" ./route/ -run '^TestLxHalfClose'
           go test -race -count=1 -timeout=5m -ldflags '-checklinkname=0' -tags "$tags,with_lx_idle_suspend" ./route/... ./protocol/wireguard/... ./transport/wireguard/...
           go mod verify
