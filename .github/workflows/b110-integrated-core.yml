@@ -30,6 +30,7 @@ jobs:
           test "$(git merge-base 67ab1bd43a70f743cdbeab1a31124ed78c29af11 HEAD)" = 67ab1bd43a70f743cdbeab1a31124ed78c29af11
           mapfile -t files < <(git diff --name-only 67ab1bd43a70f743cdbeab1a31124ed78c29af11 HEAD -- '*.go')
           if (("${#files[@]}")); then
+            gofmt -d "${files[@]}"
             test -z "$(gofmt -l "${files[@]}")"
           fi
       - name: Native regression using production tags
