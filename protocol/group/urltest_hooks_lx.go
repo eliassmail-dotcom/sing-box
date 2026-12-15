@@ -41,6 +41,7 @@ type lxURLTest struct {
 	ordered                    bool      // SPEC 168 — failover: the first live member in the order of the list
 	links                      []string
 	tolerancePercent           uint8
+	jitterWeight               uint8
 	minHold                    time.Duration
 	passiveGuard               *lxPassiveGuard
 	priorityOutbounds          map[string]bool
@@ -53,6 +54,7 @@ type lxURLTestGroup struct {
 	hold                       bool // fastest with tolerance:false; also used by policy test fixtures
 	links                      []string
 	tolerancePercent           uint8
+	jitterWeight               uint8
 	minHold                    time.Duration
 	lastSwitchTCP              atomic.Int64
 	lastSwitchUDP              atomic.Int64
@@ -117,6 +119,9 @@ func (s *URLTest) initLx(logger log.ContextLogger, options option.URLTestOutboun
 	if options.PassiveGuard && (balancer != nil || mode == C.URLTestModeFailover) {
 		return E.New("urltest: passive_guard requires fastest mode")
 	}
+	if options.JitterWeight > 100 || options.JitterWeight != 0 && (mode != C.URLTestModeFastest || options.Tolerance.Hold()) {
+		return E.New("urltest: jitter_weight must be 0..100 and requires fastest with numeric tolerance")
+	}
 	if options.TolerancePercent > 100 {
 		return E.New("urltest: tolerance_percent must be 0..100")
 	}
@@ -170,6 +175,7 @@ func (s *URLTest) initLx(logger log.ContextLogger, options option.URLTestOutboun
 	s.ordered = mode == C.URLTestModeFailover
 	s.links = append([]string(nil), options.URLs...)
 	s.tolerancePercent = options.TolerancePercent
+	s.jitterWeight = options.JitterWeight
 	s.minHold = time.Duration(options.MinHold)
 	s.priorityOutbounds, s.secondaryPriorityOutbounds = primary, secondary
 	if options.PassiveGuard {
@@ -193,6 +199,7 @@ func (s *URLTest) startLx(group *URLTestGroup) {
 	group.degradationDetection = s.degradationDetection
 	group.links = append([]string(nil), s.links...)
 	group.tolerancePercent, group.minHold = s.tolerancePercent, s.minHold
+	group.jitterWeight = s.jitterWeight
 	group.passiveGuard = s.passiveGuard
 	group.priorityOutbounds, group.secondaryPriorityOutbounds = s.priorityOutbounds, s.secondaryPriorityOutbounds
 	group.policy = s.newModePolicy(group) // SPEC 168 — the mode of the group

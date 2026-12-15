@@ -392,14 +392,14 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
 		if selectedTCP != nil && g.guardAllows(RealTag(selectedTCP, network)) {
 			if history := g.history.LoadURLTestHistory(RealTag(selectedTCP, N.NetworkTCP)); history != nil {
 				minOutbound = selectedTCP
-				minDelay = history.Delay
+				minDelay = g.history.LatencyScoreYC(RealTag(selectedTCP, N.NetworkTCP), history, g.jitterWeight)
 			}
 		}
 	case N.NetworkUDP:
 		if selectedUDP != nil && g.guardAllows(RealTag(selectedUDP, network)) {
 			if history := g.history.LoadURLTestHistory(RealTag(selectedUDP, N.NetworkUDP)); history != nil {
 				minOutbound = selectedUDP
-				minDelay = history.Delay
+				minDelay = g.history.LatencyScoreYC(RealTag(selectedUDP, N.NetworkUDP), history, g.jitterWeight)
 			}
 		}
 	}
@@ -414,8 +414,9 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
 		if history == nil {
 			continue
 		}
-		if g.fasterEnough(minDelay, history.Delay) {
-			minDelay = history.Delay
+		delay := g.history.LatencyScoreYC(RealTag(detour, network), history, g.jitterWeight)
+		if g.fasterEnough(minDelay, delay) {
+			minDelay = delay
 			minOutbound = detour
 		}
 	}
@@ -474,9 +475,10 @@ func (g *URLTestGroup) selectPriority(network string) (adapter.Outbound, bool) {
 			if penaltyAware {
 				penalty = g.penaltyOf(realTag)
 			}
+			delay := g.history.LatencyScoreYC(realTag, history, g.jitterWeight)
 			if best == nil || penalty < bestPenalty ||
-				(penalty == bestPenalty && g.fasterEnough(bestDelay, history.Delay)) {
-				best, bestDelay, bestPenalty = detour, history.Delay, penalty
+				(penalty == bestPenalty && g.fasterEnough(bestDelay, delay)) {
+				best, bestDelay, bestPenalty = detour, delay, penalty
 			}
 		}
 		if best == nil {
@@ -496,7 +498,7 @@ func (g *URLTestGroup) selectPriority(network string) (adapter.Outbound, bool) {
 				if g.holdSelected(network, current) {
 					return current, true
 				}
-				if best != current && !g.fasterEnough(history.Delay, bestDelay) {
+				if best != current && !g.fasterEnough(g.history.LatencyScoreYC(realTag, history, g.jitterWeight), bestDelay) {
 					return current, true
 				}
 			}

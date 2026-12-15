@@ -21,6 +21,7 @@ func (s *HistoryStorage) DeleteURLTestHistoryNotAfterLx(tag string, since time.T
 		return false
 	}
 	delete(s.delayHistory, tag)
+	delete(s.variationYC, tag)
 	s.notifyUpdated()
 	return true
 }
@@ -49,6 +50,7 @@ func (s *HistoryStorage) StoreURLTestHistoryIfNewerYC(tag string, history *adapt
 	if old != nil && !old.Time.Before(history.Time) {
 		return false
 	}
+	s.observeLatencyYC(tag, history)
 	s.delayHistory[tag] = history
 	s.notifyUpdated()
 	return true

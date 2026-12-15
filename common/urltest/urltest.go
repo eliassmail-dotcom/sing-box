@@ -3,7 +3,6 @@ package urltest
 import (
 	"context"
 	"crypto/tls"
-	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -24,6 +23,7 @@ import (
 type HistoryStorage struct {
 	access       sync.RWMutex
 	delayHistory map[string]*adapter.URLTestHistory
+	variationYC  map[string]latencyVariationYC
 	updateHooks  []*observable.Subscriber[struct{}]
 }
 
@@ -57,12 +57,14 @@ func (s *HistoryStorage) LoadURLTestHistory(tag string) *adapter.URLTestHistory 
 func (s *HistoryStorage) DeleteURLTestHistory(tag string) {
 	s.access.Lock()
 	delete(s.delayHistory, tag)
+	delete(s.variationYC, tag)
 	s.notifyUpdated()
 	s.access.Unlock()
 }
 
 func (s *HistoryStorage) StoreURLTestHistory(tag string, history *adapter.URLTestHistory) {
 	s.access.Lock()
+	s.observeLatencyYC(tag, history)
 	s.delayHistory[tag] = history
 	s.notifyUpdated()
 	s.access.Unlock()
@@ -73,8 +75,12 @@ func (s *HistoryStorage) UpdateURLTestHistory(stored map[string]*adapter.URLTest
 	defer s.access.Unlock()
 	for _, tag := range deleted {
 		delete(s.delayHistory, tag)
+		delete(s.variationYC, tag)
 	}
-	maps.Copy(s.delayHistory, stored)
+	for tag, history := range stored {
+		s.observeLatencyYC(tag, history)
+		s.delayHistory[tag] = history
+	}
 }
 
 func (s *HistoryStorage) notifyUpdated() {

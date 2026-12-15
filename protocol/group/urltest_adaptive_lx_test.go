@@ -89,6 +89,7 @@ func TestLXPriorityRecoveryBypassesHold(t *testing.T) {
 
 func TestLXURLTestNewOptionsValidation(t *testing.T) {
 	cases := []option.URLTestOutboundOptions{
+		{JitterWeight: 101}, {Mode: "failover", JitterWeight: 50},
 		{TolerancePercent: 101}, {MinHold: badoption.Duration(11 * time.Minute)},
 		{Mode: "failover", TolerancePercent: 30}, {Mode: "round_robin", MinHold: badoption.Duration(time.Second)},
 		{URL: "https://example.org", URLs: []string{"https://example.net"}},
@@ -167,5 +168,35 @@ func TestLXURLTestTwoEndpointsKeepsAlive(t *testing.T) {
 	}
 	if g.history.LoadURLTestHistory("only") != nil {
 		t.Fatal("all failed URLs should remove health history")
+	}
+}
+
+func TestYCJitterSelectionPreservesPriorityAndDefault(t *testing.T) {
+	a := newFailoverNode("a", 0)
+	b := newFailoverNode("b", 0)
+	g := newFailoverTestGroup(t, a, b)
+	g.hold = false
+	g.tolerance = 1
+	now := time.Now()
+	for i, delay := range []uint16{20, 220, 20} {
+		at := now.Add(time.Duration(i) * time.Second)
+		g.history.StoreURLTestHistory("a", &adapter.URLTestHistory{Time: at, Delay: delay})
+		g.history.StoreURLTestHistory("b", &adapter.URLTestHistory{Time: at, Delay: 60})
+	}
+	g.setSelectedTCPLx(a)
+	if got, _ := g.Select(N.NetworkTCP); got != a {
+		t.Fatalf("legacy selection changed: %v", got)
+	}
+	g.jitterWeight = 100
+	if got, _ := g.Select(N.NetworkTCP); got != b {
+		t.Fatalf("expected stable candidate: %v", got)
+	}
+	g.priorityOutbounds = map[string]bool{"a": true}
+	if got, _ := g.Select(N.NetworkTCP); got != a {
+		t.Fatalf("variation must not override priority tier: %v", got)
+	}
+	g.history.DeleteURLTestHistory("a")
+	if got, _ := g.Select(N.NetworkTCP); got != b {
+		t.Fatalf("dead candidate retained: %v", got)
 	}
 }

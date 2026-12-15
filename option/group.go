@@ -13,6 +13,7 @@ type URLTestOutboundOptions struct {
 	URL                       string             `json:"url,omitempty"`
 	URLs                      []string           `json:"urls,omitempty"`              // LX: any successful endpoint proves node health (max 3)
 	TolerancePercent          uint8              `json:"tolerance_percent,omitempty"` // LX: 0=legacy absolute tolerance, 1..100=adaptive relative threshold
+	JitterWeight              uint8              `json:"jitter_weight,omitempty"` // xv: opt-in URLTest latency variation penalty, 0..100
 	MinHold                   badoption.Duration `json:"min_hold,omitempty"`          // LX: least_test minimum hold for healthy nodes; outages bypass
 	Interval                  badoption.Duration `json:"interval,omitempty"`
 	Tolerance                 *URLTestTolerance  `json:"tolerance,omitempty"` // lx: SPEC 168 — a number of milliseconds or false (urltest_tolerance_lx.go)
