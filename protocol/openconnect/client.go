@@ -353,10 +353,10 @@ func (e *Endpoint) buildClientOptions(options option.OpenConnectEndpointOptions,
 			MCAKey:               mcaKey,
 			MCAKeyPassword:       options.TLS.MCAKeyPassword,
 		},
-		FormEntries:           formEntries,
-		Dialer:                outboundDialer,
-		ProxiedDialer:         options.Detour != "",
-		Logger:                e.logger,
+		FormEntries:   formEntries,
+		Dialer:        outboundDialer,
+		ProxiedDialer: options.Detour != "",
+		Logger:        e.logger,
 	}, nil
 }
 
