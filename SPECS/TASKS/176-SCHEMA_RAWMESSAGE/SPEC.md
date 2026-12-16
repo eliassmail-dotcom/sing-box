@@ -5,7 +5,7 @@
 | Поле | Значение |
 |------|----------|
 | Тип | B (bug) — schema generator должен описывать json.RawMessage как произвольное JSON-значение |
-| Статус | O (open) — исправление внесено, обязательный Windows CI повторно выполняется |
+| Статус | I (implemented) — Windows schema test и полный lx CI PASS в run 49756641386 |
 | Ветка | `lx-sec-001-grpc-lite-memory` |
 | Build-tag | нет |
 | Источник | Обнаружено обязательным Windows gate при реализации P0 SEC-001, 2026-12-16 |
