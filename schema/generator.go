@@ -89,7 +89,7 @@ func (g *generator) Describe(valueType reflect.Type) (*Node, error) {
 	case reflect.TypeFor[stdjson.RawMessage]():
 		// Keep this before the generic UnmarshalJSON guard: RawMessage accepts any JSON value.
 		return &Node{}, nil
-	// lx:end schema-rawmessage
+		// lx:end schema-rawmessage
 	}
 	if isListable(valueType) {
 		elementNode, err := g.Describe(valueType.Elem())
