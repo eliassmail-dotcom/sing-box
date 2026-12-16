@@ -12,8 +12,8 @@ package group
 import (
 	"context"
 	"errors"
-	"sync"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
@@ -167,15 +167,30 @@ func (g *URLTestGroup) cycleNodeFromMode(depth int, refresh *lxCycleRefreshScope
 	// not by the effective leaf or a mutable latency ranking. A provider
 	// fallback can change its leaf without consuming another logical choice.
 	currentKey := ""
-	if current != nil { currentKey = current.Tag() }
+	if current != nil {
+		currentKey = current.Tag()
+	}
 	eligible := make(map[string]bool, len(candidates))
-	for _, candidate := range candidates { eligible[candidate.node.Tag()] = true }
-	for key := range g.cycleVisited { if !eligible[key] { delete(g.cycleVisited,key) } }
-	if g.cycleVisited == nil { g.cycleVisited = make(map[string]bool) }
-	if currentKey != "" { g.cycleVisited[currentKey] = true }
+	for _, candidate := range candidates {
+		eligible[candidate.node.Tag()] = true
+	}
+	for key := range g.cycleVisited {
+		if !eligible[key] {
+			delete(g.cycleVisited, key)
+		}
+	}
+	if g.cycleVisited == nil {
+		g.cycleVisited = make(map[string]bool)
+	}
+	if currentKey != "" {
+		g.cycleVisited[currentKey] = true
+	}
 	currentIndex := -1
 	for i, candidate := range candidates {
-		if candidate.node.Tag() == currentKey { currentIndex = i; break }
+		if candidate.node.Tag() == currentKey {
+			currentIndex = i
+			break
+		}
 	}
 	choose := func() (lxCycleCandidate, bool) {
 		for offset := 1; offset <= len(candidates); offset++ {
@@ -189,7 +204,9 @@ func (g *URLTestGroup) cycleNodeFromMode(depth int, refresh *lxCycleRefreshScope
 	next, ok := choose()
 	if !ok {
 		g.cycleVisited = make(map[string]bool)
-		if currentKey != "" { g.cycleVisited[currentKey] = true }
+		if currentKey != "" {
+			g.cycleVisited[currentKey] = true
+		}
 		next, ok = choose()
 	}
 	if !ok {
@@ -197,15 +214,17 @@ func (g *URLTestGroup) cycleNodeFromMode(depth int, refresh *lxCycleRefreshScope
 		// nothing to probe), try a cached healthy sibling inside this group.
 		// Never traverse a tier or promote an unrelated white/chain mode.
 		if child, logical := lxCycleLogicalChild(current); allowWithin && logical &&
-			refresh != nil && RealTag(current,N.NetworkTCP) == refresh.current {
-			return child.group.cycleNodeFromMode(depth+1,nil,false)
+			refresh != nil && RealTag(current, N.NetworkTCP) == refresh.current {
+			return child.group.cycleNodeFromMode(depth+1, nil, false)
 		}
 		return "", ErrLXNoAlternative
 	}
 
 	if refresh != nil {
 		previous, applied := g.updateSelectedLx(N.NetworkTCP, refresh.cached, next.node, true)
-		if !applied && previous != next.node { return "", ErrLXNoAlternative }
+		if !applied && previous != next.node {
+			return "", ErrLXNoAlternative
+		}
 	} else {
 		g.setSelectedTCPLx(next.node)
 	}
@@ -225,7 +244,6 @@ func (g *URLTestGroup) cycleNodeFromMode(depth int, refresh *lxCycleRefreshScope
 	return next.realTag, nil
 }
 
-
 // A manual rotation must not fail solely because alternatives have no cached
 // sample. Probe only missing, non-quarantined leaves of the active tier.
 // No forced group run (which can delete the live node's history or reselect
@@ -236,13 +254,13 @@ const lxCycleRefreshConcurrency = 6
 type lxCycleProbe func(context.Context, []string, adapter.Outbound) (uint16, error)
 
 type lxCycleRefreshScope struct {
-	group *URLTestGroup
+	group   *URLTestGroup
 	current string
-	node adapter.Outbound
-	cached adapter.Outbound
-	tier int
-	links []string
-	nodes []adapter.Outbound
+	node    adapter.Outbound
+	cached  adapter.Outbound
+	tier    int
+	links   []string
+	nodes   []adapter.Outbound
 }
 
 func (g *URLTestGroup) cycleRefreshScope(depth int) lxCycleRefreshScope {
@@ -264,7 +282,7 @@ func (g *URLTestGroup) cycleRefreshScope(depth int) lxCycleRefreshScope {
 	if nested, ok := current.(*URLTest); ok && nested.group != nil &&
 		!(nested.ordered || nested.group.hold) {
 		g.updateAccess.Unlock()
-		return nested.group.cycleRefreshScope(depth+1)
+		return nested.group.cycleRefreshScope(depth + 1)
 	}
 	defer g.updateAccess.Unlock()
 	scope := lxCycleRefreshScope{group: g, cached: cached, node: current, links: append([]string(nil), g.probeLinks()...)}
@@ -318,7 +336,9 @@ func (g *URLTestGroup) cycleNodeWithRefresh(probe lxCycleProbe) (string, error) 
 	if scope.group == nil || scope.group.ctx == nil || g.ctx == nil {
 		return "", err
 	}
-	if len(scope.nodes) == 0 { return g.cycleNodeFromMode(0, &scope, true) }
+	if len(scope.nodes) == 0 {
+		return g.cycleNodeFromMode(0, &scope, true)
+	}
 	// Join no destructive manual run: these are positive-evidence-only probes.
 	// An independent scheduled check still owns its normal history semantics.
 	ctx, cancel := context.WithTimeout(scope.group.ctx, lxCycleRefreshTimeout)
@@ -327,7 +347,7 @@ func (g *URLTestGroup) cycleNodeWithRefresh(probe lxCycleProbe) (string, error) 
 	stop := context.AfterFunc(g.ctx, cancel)
 	defer stop()
 	type result struct {
-		tag string
+		tag   string
 		delay uint16
 	}
 	results := make(chan result, len(scope.nodes))
@@ -342,22 +362,28 @@ func (g *URLTestGroup) cycleNodeWithRefresh(probe lxCycleProbe) (string, error) 
 			case <-ctx.Done():
 				return
 			}
-			defer func(){ <-semaphore }()
-			if ctx.Err() != nil || !scope.group.guardAllows(node.Tag()) { return }
+			defer func() { <-semaphore }()
+			if ctx.Err() != nil || !scope.group.guardAllows(node.Tag()) {
+				return
+			}
 			delay, probeErr := probe(ctx, scope.links, node)
 			if probeErr == nil && ctx.Err() == nil {
 				results <- result{tag: node.Tag(), delay: delay}
 			}
 		}(node)
 	}
-	go func(){ workers.Wait(); close(results) }()
+	go func() { workers.Wait(); close(results) }()
 	// Do not wait on a misbehaving dial after the overall deadline.
-	collect:
+collect:
 	for {
 		select {
 		case sample, ok := <-results:
-			if !ok { break collect }
-			if ctx.Err() != nil { break collect }
+			if !ok {
+				break collect
+			}
+			if ctx.Err() != nil {
+				break collect
+			}
 			if scope.group.guardAllows(sample.tag) && scope.group.history.LoadURLTestHistory(sample.tag) == nil {
 				scope.group.history.StoreURLTestHistory(sample.tag, &adapter.URLTestHistory{Time: time.Now(), Delay: sample.delay})
 			}

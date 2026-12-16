@@ -91,7 +91,10 @@ func TestLXAdaptiveVerifiedParentDeadline(t *testing.T) {
 }
 
 func TestLXAdaptiveVerifiedFailureClassification(t *testing.T) {
-	for _, tc := range []struct{ err error; want bool }{
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
 		{context.Canceled, false}, {context.DeadlineExceeded, false},
 		{errors.New("transport EOF"), false}, {syscall.ECONNREFUSED, false},
 		{lxDefinitiveTCPFailure{syscall.ECONNREFUSED}, true},
@@ -123,7 +126,9 @@ func TestLXAdaptiveVerifiedOldGenerationCannotWrite(t *testing.T) {
 				_ = p.Close()
 				return c, nil
 			})
-		if conn != nil { _ = conn.Close() }
+		if conn != nil {
+			_ = conn.Close()
+		}
 		done <- err
 	}()
 	<-started
@@ -132,7 +137,9 @@ func TestLXAdaptiveVerifiedOldGenerationCannotWrite(t *testing.T) {
 	close(release)
 	select {
 	case err := <-done:
-		if err != nil { t.Fatal(err) }
+		if err != nil {
+			t.Fatal(err)
+		}
 	case <-time.After(time.Second):
 		t.Fatal("old race did not finish")
 	}

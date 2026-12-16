@@ -254,7 +254,6 @@ func TestB54PriorityRotationKeepsProviderVariantsPrivate(t *testing.T) {
 	}
 }
 
-
 func TestB100CycleRefreshMissingAlternative(t *testing.T) {
 	a, b := newFailoverNode("a", 0), newFailoverNode("b", 0)
 	g := newFailoverTestGroup(t, a, b)
@@ -262,11 +261,18 @@ func TestB100CycleRefreshMissingAlternative(t *testing.T) {
 	g.setSelectedTCPLx(a)
 	lxAlive(g, "a", 60)
 	got, err := g.cycleNodeWithRefresh(func(ctx context.Context, links []string, node adapter.Outbound) (uint16, error) {
-		if node.Tag() != "b" { t.Errorf("unexpected probe %s", node.Tag()); return 0, errors.New("wrong node") }
+		if node.Tag() != "b" {
+			t.Errorf("unexpected probe %s", node.Tag())
+			return 0, errors.New("wrong node")
+		}
 		return 80, nil
 	})
-	if err != nil || got != "b" { t.Fatalf("want refreshed b, got %s %v", got, err) }
-	if g.history.LoadURLTestHistory("a") == nil { t.Fatal("live history lost") }
+	if err != nil || got != "b" {
+		t.Fatalf("want refreshed b, got %s %v", got, err)
+	}
+	if g.history.LoadURLTestHistory("a") == nil {
+		t.Fatal("live history lost")
+	}
 }
 
 func TestB100CycleRefreshFailurePreservesLiveRoute(t *testing.T) {
@@ -280,25 +286,36 @@ func TestB100CycleRefreshFailurePreservesLiveRoute(t *testing.T) {
 	_, err := g.cycleNodeWithRefresh(func(context.Context, []string, adapter.Outbound) (uint16, error) {
 		return 0, errors.New("unavailable")
 	})
-	if !errors.Is(err, ErrLXNoAlternative) { t.Fatalf("unexpected error %v", err) }
+	if !errors.Is(err, ErrLXNoAlternative) {
+		t.Fatalf("unexpected error %v", err)
+	}
 	tcp, udp := g.selectedLx()
-	if tcp != a || udp != a || g.history.LoadURLTestHistory("a") != old { t.Fatal("failed refresh changed live route or history") }
+	if tcp != a || udp != a || g.history.LoadURLTestHistory("a") != old {
+		t.Fatal("failed refresh changed live route or history")
+	}
 }
 
 func TestB100CycleRefreshOnlyActiveTierAndNoQuarantineReset(t *testing.T) {
 	a, b, q, white := newFailoverNode("a", 0), newFailoverNode("b", 0), newFailoverNode("q", 0), newFailoverNode("white", 0)
 	g := newFailoverTestGroup(t, a, b, q, white)
 	g.hold = false
-	g.priorityOutbounds = map[string]bool{"a":true, "b":true, "q":true}
+	g.priorityOutbounds = map[string]bool{"a": true, "b": true, "q": true}
 	g.passiveGuard = newLXPassiveGuard()
 	g.setSelectedTCPLx(a)
 	lxAlive(g, "a", 60)
-	for _, site := range []string{"site1","site2","site3"} { g.passiveGuard.record("q", true, site) }
+	for _, site := range []string{"site1", "site2", "site3"} {
+		g.passiveGuard.record("q", true, site)
+	}
 	got, err := g.cycleNodeWithRefresh(func(ctx context.Context, links []string, node adapter.Outbound) (uint16, error) {
-		if node.Tag() != "b" { t.Errorf("unexpected probe %s", node.Tag()); return 0, errors.New("wrong node") }
+		if node.Tag() != "b" {
+			t.Errorf("unexpected probe %s", node.Tag())
+			return 0, errors.New("wrong node")
+		}
 		return 80, nil
 	})
-	if err != nil || got != "b" || g.guardAllows("q") || g.history.LoadURLTestHistory("white") != nil { t.Fatalf("unexpected refresh result %s %v", got, err) }
+	if err != nil || got != "b" || g.guardAllows("q") || g.history.LoadURLTestHistory("white") != nil {
+		t.Fatalf("unexpected refresh result %s %v", got, err)
+	}
 }
 
 func TestB100CycleRefreshDoesNotOverrideConcurrentFailover(t *testing.T) {
@@ -311,15 +328,16 @@ func TestB100CycleRefreshDoesNotOverrideConcurrentFailover(t *testing.T) {
 		g.setSelectedTCPLx(c)
 		return 80, nil
 	})
-	if !errors.Is(err, ErrLXNoAlternative) || g.selectedForNetworkLx(N.NetworkTCP) != c { t.Fatalf("concurrent failover overwritten: %v", err) }
+	if !errors.Is(err, ErrLXNoAlternative) || g.selectedForNetworkLx(N.NetworkTCP) != c {
+		t.Fatalf("concurrent failover overwritten: %v", err)
+	}
 }
-
 
 func TestB100CycleRefreshFasterAlternativeDoesNotRotateBack(t *testing.T) {
 	a, b := newFailoverNode("a", 0), newFailoverNode("b", 0)
 	g := newFailoverTestGroup(t, a, b)
 	g.hold = false
-	g.priorityOutbounds = map[string]bool{"a":true, "b":true}
+	g.priorityOutbounds = map[string]bool{"a": true, "b": true}
 	g.tolerance = 1
 	g.setSelectedTCPLx(a)
 	lxAlive(g, "a", 120)
@@ -332,41 +350,62 @@ func TestB100CycleRefreshFasterAlternativeDoesNotRotateBack(t *testing.T) {
 }
 
 func TestB101CycleOrderedChildBeforeWithinGroup(t *testing.T) {
-	a, b := newFailoverNode("a",0), newFailoverNode("b",0)
-	pair, child := lxNestedURLTest(t,"logical-a",a,b)
+	a, b := newFailoverNode("a", 0), newFailoverNode("b", 0)
+	pair, child := lxNestedURLTest(t, "logical-a", a, b)
 	pair.ordered = true
-	peer := newFailoverNode("peer",0)
+	peer := newFailoverNode("peer", 0)
 	history := urltest.NewHistoryStorage()
 	child.history = history
 	child.setSelectedTCPLx(a)
-	parent := &URLTestGroup{ctx:context.Background(),logger:logger.NOP(),
-		outbounds:[]adapter.Outbound{pair,peer},history:history}
+	parent := &URLTestGroup{ctx: context.Background(), logger: logger.NOP(),
+		outbounds: []adapter.Outbound{pair, peer}, history: history}
 	parent.setSelectedTCPLx(pair)
-	for tag, delay := range map[string]uint16{"a":100,"b":20,"peer":120} { lxAlive(parent,tag,delay) }
-	if got,err := parent.cycleNode(0); err != nil || got != "peer" {
-		t.Fatalf("must leave the ordered child first: %s %v",got,err)
+	for tag, delay := range map[string]uint16{"a": 100, "b": 20, "peer": 120} {
+		lxAlive(parent, tag, delay)
 	}
-	if child.selectedForNetworkLx(N.NetworkTCP)!=a { t.Fatal("child changed during parent rotation") }
-	if got,err := parent.cycleNode(0); err != nil || got != "a" { t.Fatalf("want logical-a: %s %v",got,err) }
+	if got, err := parent.cycleNode(0); err != nil || got != "peer" {
+		t.Fatalf("must leave the ordered child first: %s %v", got, err)
+	}
+	if child.selectedForNetworkLx(N.NetworkTCP) != a {
+		t.Fatal("child changed during parent rotation")
+	}
+	if got, err := parent.cycleNode(0); err != nil || got != "a" {
+		t.Fatalf("want logical-a: %s %v", got, err)
+	}
 	history.DeleteURLTestHistory("peer")
-	probed:=false
-	got,err:=parent.cycleNodeWithRefresh(func(ctx context.Context, links []string, node adapter.Outbound)(uint16,error){
-		if node.Tag()!="peer" {t.Errorf("unexpected probe %s",node.Tag())}
-		probed=true
-		return 0,errors.New("unavailable")
+	probed := false
+	got, err := parent.cycleNodeWithRefresh(func(ctx context.Context, links []string, node adapter.Outbound) (uint16, error) {
+		if node.Tag() != "peer" {
+			t.Errorf("unexpected probe %s", node.Tag())
+		}
+		probed = true
+		return 0, errors.New("unavailable")
 	})
-	if err != nil || got != "b" || !probed { t.Fatalf("must try outer peer before cached internal backup: %s %v probed=%v",got,err,probed) }
-	if parent.selectedForNetworkLx(N.NetworkTCP)!=pair || child.selectedForNetworkLx(N.NetworkTCP)!=b { t.Fatal("internal fallback moved parent") }
+	if err != nil || got != "b" || !probed {
+		t.Fatalf("must try outer peer before cached internal backup: %s %v probed=%v", got, err, probed)
+	}
+	if parent.selectedForNetworkLx(N.NetworkTCP) != pair || child.selectedForNetworkLx(N.NetworkTCP) != b {
+		t.Fatal("internal fallback moved parent")
+	}
 }
 
 func TestB101CycleHistorySurvivesLatencyReorder(t *testing.T) {
-	a,b,c:=newFailoverNode("a",0),newFailoverNode("b",0),newFailoverNode("c",0)
-	g:=newFailoverTestGroup(t,a,b,c)
-	g.hold=false
+	a, b, c := newFailoverNode("a", 0), newFailoverNode("b", 0), newFailoverNode("c", 0)
+	g := newFailoverTestGroup(t, a, b, c)
+	g.hold = false
 	g.setSelectedTCPLx(a)
-	lxAlive(g,"a",40); lxAlive(g,"b",60); lxAlive(g,"c",90)
-	if got,err:=g.cycleNode(0); err!=nil || got!="b" {t.Fatalf("first: %s %v",got,err)}
-	lxAlive(g,"b",20); lxAlive(g,"a",30)
-	if got,err:=g.cycleNode(0); err!=nil || got!="c" {t.Fatalf("must not bounce back to a: %s %v",got,err)}
-	if got,err:=g.cycleNode(0); err!=nil || got!="b" {t.Fatalf("new cycle: %s %v",got,err)}
+	lxAlive(g, "a", 40)
+	lxAlive(g, "b", 60)
+	lxAlive(g, "c", 90)
+	if got, err := g.cycleNode(0); err != nil || got != "b" {
+		t.Fatalf("first: %s %v", got, err)
+	}
+	lxAlive(g, "b", 20)
+	lxAlive(g, "a", 30)
+	if got, err := g.cycleNode(0); err != nil || got != "c" {
+		t.Fatalf("must not bounce back to a: %s %v", got, err)
+	}
+	if got, err := g.cycleNode(0); err != nil || got != "b" {
+		t.Fatalf("new cycle: %s %v", got, err)
+	}
 }

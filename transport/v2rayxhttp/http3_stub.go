@@ -5,9 +5,9 @@ package v2rayxhttp
 import (
 	"time"
 
+	"github.com/sagernet/sing-box/common/finalmask"
 	"github.com/sagernet/sing-box/common/lxsniffguard"
 	"github.com/sagernet/sing-box/common/tls"
-	"github.com/sagernet/sing-box/common/finalmask"
 	"github.com/sagernet/sing-box/option"
 	E "github.com/sagernet/sing/common/exceptions"
 	"github.com/sagernet/sing/common/logger"

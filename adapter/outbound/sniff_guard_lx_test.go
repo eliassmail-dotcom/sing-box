@@ -200,11 +200,10 @@ func TestSniffGuardWrapperPreservesInterfaces(t *testing.T) {
 	}
 }
 
-
 type fakeWarmupNode struct {
 	fakeFullNode
 	eligible bool
-	probes int
+	probes   int
 }
 
 func (f *fakeWarmupNode) IPWarmupEligible() bool { return f.eligible }

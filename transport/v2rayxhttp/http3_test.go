@@ -5,10 +5,10 @@ package v2rayxhttp
 import (
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"crypto/sha256"
 	stdTLS "crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -25,8 +25,8 @@ import (
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 
-	"golang.org/x/net/http2"
 	"golang.org/x/crypto/blake2b"
+	"golang.org/x/net/http2"
 )
 
 func testCertificate(t *testing.T) (*stdTLS.Certificate, []byte) {
@@ -267,31 +267,46 @@ func TestHTTP3StreamOneRoundTrip(t *testing.T) {
 
 // Reference peer deliberately implements the wire transform separately from
 // the client module. This tests real QUIC+TLS+HTTP/3 over masked UDP.
-type referenceSalamanderPeer struct{
+type referenceSalamanderPeer struct {
 	net.PacketConn
 	password string
 }
-func(p *referenceSalamanderPeer)ReadFrom(b []byte)(int,net.Addr,error){
+
+func (p *referenceSalamanderPeer) ReadFrom(b []byte) (int, net.Addr, error) {
 	var frame [4097]byte
-	for{
-		n,addr,err:=p.PacketConn.ReadFrom(frame[:])
-		if err!=nil{return 0,addr,err}
-		if n<=8||n>4096{continue}
-		key:=blake2b.Sum256(append([]byte(p.password),frame[:8]...))
-		body:=frame[8:n]
-		for i:=range body{body[i]^=key[i%32]}
-		return copy(b,body),addr,nil
+	for {
+		n, addr, err := p.PacketConn.ReadFrom(frame[:])
+		if err != nil {
+			return 0, addr, err
+		}
+		if n <= 8 || n > 4096 {
+			continue
+		}
+		key := blake2b.Sum256(append([]byte(p.password), frame[:8]...))
+		body := frame[8:n]
+		for i := range body {
+			body[i] ^= key[i%32]
+		}
+		return copy(b, body), addr, nil
 	}
 }
-func(p *referenceSalamanderPeer)WriteTo(b []byte,addr net.Addr)(int,error){
-	frame:=make([]byte,len(b)+8)
-	if _,err:=rand.Read(frame[:8]);err!=nil{return 0,err}
-	key:=blake2b.Sum256(append([]byte(p.password),frame[:8]...))
-	for i,v:=range b{frame[8+i]=v^key[i%32]}
-	n,err:=p.PacketConn.WriteTo(frame,addr)
-	if err!=nil{return 0,err}
-	if n!=len(frame){return 0,io.ErrShortWrite}
-	return len(b),nil
+func (p *referenceSalamanderPeer) WriteTo(b []byte, addr net.Addr) (int, error) {
+	frame := make([]byte, len(b)+8)
+	if _, err := rand.Read(frame[:8]); err != nil {
+		return 0, err
+	}
+	key := blake2b.Sum256(append([]byte(p.password), frame[:8]...))
+	for i, v := range b {
+		frame[8+i] = v ^ key[i%32]
+	}
+	n, err := p.PacketConn.WriteTo(frame, addr)
+	if err != nil {
+		return 0, err
+	}
+	if n != len(frame) {
+		return 0, io.ErrShortWrite
+	}
+	return len(b), nil
 }
 
 func TestLXFinalMaskHTTP3StreamOneRoundTrip(t *testing.T) {
@@ -324,7 +339,7 @@ func TestLXFinalMaskHTTP3StreamOneRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	transport, err := NewClient(context.Background(), N.SystemDialer, M.SocksaddrFromNet(packetConn.LocalAddr()), option.V2RayXHTTPOptions{Mode: modeStreamOne, Path: "/xhttp/", FinalMaskUDP: []option.LXFinalMaskUDPMaskOptions{{Type:"salamander", Settings: json.RawMessage(`{"password":"test-key"}`)}}}, tlsConfig)
+	transport, err := NewClient(context.Background(), N.SystemDialer, M.SocksaddrFromNet(packetConn.LocalAddr()), option.V2RayXHTTPOptions{Mode: modeStreamOne, Path: "/xhttp/", FinalMaskUDP: []option.LXFinalMaskUDPMaskOptions{{Type: "salamander", Settings: json.RawMessage(`{"password":"test-key"}`)}}}, tlsConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,13 +364,14 @@ func TestLXFinalMaskHTTP3StreamOneRoundTrip(t *testing.T) {
 	}
 }
 
-func TestLXFinalMaskXHTTPRejectNonH3(t *testing.T){
-	_,err:=NewClient(context.Background(),N.SystemDialer,M.ParseSocksaddr("127.0.0.1:443"),option.V2RayXHTTPOptions{
-		Mode:modeStreamOne,FinalMaskUDP:[]option.LXFinalMaskUDPMaskOptions{{Type:"salamander",Settings:json.RawMessage(`{"password":"test-key"}`)}},
-	},testTLSConfig(t,"h2"))
-	if err==nil{t.Fatal("accepted UDP mask over HTTP/2")}
+func TestLXFinalMaskXHTTPRejectNonH3(t *testing.T) {
+	_, err := NewClient(context.Background(), N.SystemDialer, M.ParseSocksaddr("127.0.0.1:443"), option.V2RayXHTTPOptions{
+		Mode: modeStreamOne, FinalMaskUDP: []option.LXFinalMaskUDPMaskOptions{{Type: "salamander", Settings: json.RawMessage(`{"password":"test-key"}`)}},
+	}, testTLSConfig(t, "h2"))
+	if err == nil {
+		t.Fatal("accepted UDP mask over HTTP/2")
+	}
 }
-
 
 func TestLXFinalMaskHTTP3DisableGSO(t *testing.T) {
 	certificate, hash := testCertificate(t)
@@ -387,7 +403,7 @@ func TestLXFinalMaskHTTP3DisableGSO(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	transport, err := NewClient(context.Background(), N.SystemDialer, M.SocksaddrFromNet(packetConn.LocalAddr()), option.V2RayXHTTPOptions{Mode: modeStreamOne, Path: "/xhttp/", QUICParams: &option.LXFinalMaskQUICParams{DisableGSO:true,DisableStatelessReset:true}}, tlsConfig)
+	transport, err := NewClient(context.Background(), N.SystemDialer, M.SocksaddrFromNet(packetConn.LocalAddr()), option.V2RayXHTTPOptions{Mode: modeStreamOne, Path: "/xhttp/", QUICParams: &option.LXFinalMaskQUICParams{DisableGSO: true, DisableStatelessReset: true}}, tlsConfig)
 	if err != nil {
 		t.Fatal(err)
 	}

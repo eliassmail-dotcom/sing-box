@@ -16,10 +16,10 @@ import (
 	"github.com/sagernet/quic-go"
 	"github.com/sagernet/quic-go/http3"
 	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/common/finalmask"
 	"github.com/sagernet/sing-box/common/lxdatagram"
 	"github.com/sagernet/sing-box/common/lxsniffguard"
 	"github.com/sagernet/sing-box/common/tls"
-	"github.com/sagernet/sing-box/common/finalmask"
 	"github.com/sagernet/sing-box/option"
 	E "github.com/sagernet/sing/common/exceptions"
 	"github.com/sagernet/sing/common/logger"
@@ -105,12 +105,14 @@ func http3PathMTUDiscovery() bool {
 // newHTTP3Transport returns the factory of pooled HTTP/3 connections. warn
 // receives the load-time warnings of SPEC 104 §6.
 func newHTTP3Transport(dialer N.Dialer, serverAddr M.Socksaddr, tlsConfig tls.Config, keepAlivePeriod time.Duration, warn func(string), sniffGuard *lxsniffguard.Node, logger logger.Logger, masks ...*finalmask.UDPChain) (func() xmuxConn, error) {
-	return newHTTP3TransportWithParams(dialer,serverAddr,tlsConfig,keepAlivePeriod,warn,sniffGuard,logger,nil,masks...)
+	return newHTTP3TransportWithParams(dialer, serverAddr, tlsConfig, keepAlivePeriod, warn, sniffGuard, logger, nil, masks...)
 }
 
 func newHTTP3TransportWithParams(dialer N.Dialer, serverAddr M.Socksaddr, tlsConfig tls.Config, keepAlivePeriod time.Duration, warn func(string), sniffGuard *lxsniffguard.Node, logger logger.Logger, paramsOption *option.LXFinalMaskQUICParams, masks ...*finalmask.UDPChain) (func() xmuxConn, error) {
 	var mask *finalmask.UDPChain
-	if len(masks) > 0 { mask = masks[0] }
+	if len(masks) > 0 {
+		mask = masks[0]
+	}
 	stdConfig, fromUTLS, err := tls.STDConfigForQUIC(tlsConfig)
 	var dialErr error
 	if err != nil {
@@ -150,8 +152,10 @@ func newHTTP3TransportWithParams(dialer N.Dialer, serverAddr M.Socksaddr, tlsCon
 		DisablePathMTUDiscovery: !http3PathMTUDiscovery(),
 		ChromeParrot:            chromeParrot,
 	}
-	params, err := finalmask.CompileQUICParams(paramsOption,quicConfig)
-	if err != nil { return nil, err }
+	params, err := finalmask.CompileQUICParams(paramsOption, quicConfig)
+	if err != nil {
+		return nil, err
+	}
 	return func() xmuxConn {
 		conn := &http3XmuxConn{}
 		conn.transport = &http3.Transport{
@@ -170,14 +174,18 @@ func newHTTP3TransportWithParams(dialer N.Dialer, serverAddr M.Socksaddr, tlsCon
 				var quicConn *quic.Conn
 				err := sniffGuard.Dial(ctx, func(ctx context.Context) error {
 					ctx, carrier := adapter.ContextWithCarrierRecord(ctx)
-					packetConn, err := mask.DialCarrier(ctx,dialer,serverAddr)
+					packetConn, err := mask.DialCarrier(ctx, dialer, serverAddr)
 					if err != nil {
 						return E.Cause(err, "v2ray-xhttp: HTTP/3 needs UDP to the server")
 					}
 					dialled := packetConn
-					if mask != nil { packetConn = mask.WrapConnected(packetConn) }
+					if mask != nil {
+						packetConn = mask.WrapConnected(packetConn)
+					}
 					handshakeConn, handshake := packetConn, (*lxdatagram.QUICHandshake)(nil)
-					if !mask.ReplacesCarrier(){handshakeConn,handshake=lxdatagram.GuardQUIC(lxsniffguard.AttemptFromContext(ctx), dialled, carrier, packetConn, logger)}
+					if !mask.ReplacesCarrier() {
+						handshakeConn, handshake = lxdatagram.GuardQUIC(lxsniffguard.AttemptFromContext(ctx), dialled, carrier, packetConn, logger)
+					}
 					attemptConn, err := quic.DialEarlyConn(ctx, params.WrapCarrier(handshakeConn), stdConfig.Clone(), quicConfig)
 					handshake.Done()
 					if err != nil {

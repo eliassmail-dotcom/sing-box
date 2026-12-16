@@ -1,17 +1,17 @@
 package libbox
 
 import (
-    "fmt"
-    "os"
-    "path/filepath"
-    "runtime"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 )
 
 const (
-    commandSocketFileName = "command.sock"
-    // Darwin's sockaddr_un.sun_path has 104 bytes, including the trailing NUL.
-    // Go's net.ListenUnix requires the complete UTF-8 path to fit.
-    darwinSocketNameMaxBytes = 103
+	commandSocketFileName = "command.sock"
+	// Darwin's sockaddr_un.sun_path has 104 bytes, including the trailing NUL.
+	// Go's net.ListenUnix requires the complete UTF-8 path to fit.
+	darwinSocketNameMaxBytes = 103
 )
 
 // commandSocketPathFor is shared by the gRPC server and client so they never
@@ -23,26 +23,26 @@ const (
 // path limit. Use the CURRENT PROCESS's private, writable TMPDIR in that case.
 // This is intentionally not a cross-sandbox IPC bridge.
 func commandSocketPathFor(basePath, tempDir, platform string) (string, error) {
-    primary := filepath.Join(basePath, commandSocketFileName)
-    if platform != "ios" && platform != "darwin" {
-        return primary, nil
-    }
-    if len([]byte(primary)) <= darwinSocketNameMaxBytes {
-        return primary, nil
-    }
+	primary := filepath.Join(basePath, commandSocketFileName)
+	if platform != "ios" && platform != "darwin" {
+		return primary, nil
+	}
+	if len([]byte(primary)) <= darwinSocketNameMaxBytes {
+		return primary, nil
+	}
 
-    // Use a short basename as well: the /private/var alias may add eight
-    // bytes, so even tmp/command.sock can exceed Darwin's 103-byte limit.
-    fallback := filepath.Join(tempDir, "c.sock")
-    if len([]byte(fallback)) > darwinSocketNameMaxBytes {
-        return "", fmt.Errorf(
-            "command socket path too long for Darwin: base=%d bytes, tmp=%d bytes (limit %d); short writable TMPDIR required",
-            len([]byte(primary)), len([]byte(fallback)), darwinSocketNameMaxBytes,
-        )
-    }
-    return fallback, nil
+	// Use a short basename as well: the /private/var alias may add eight
+	// bytes, so even tmp/command.sock can exceed Darwin's 103-byte limit.
+	fallback := filepath.Join(tempDir, "c.sock")
+	if len([]byte(fallback)) > darwinSocketNameMaxBytes {
+		return "", fmt.Errorf(
+			"command socket path too long for Darwin: base=%d bytes, tmp=%d bytes (limit %d); short writable TMPDIR required",
+			len([]byte(primary)), len([]byte(fallback)), darwinSocketNameMaxBytes,
+		)
+	}
+	return fallback, nil
 }
 
 func commandSocketPath() (string, error) {
-    return commandSocketPathFor(sBasePath, os.TempDir(), runtime.GOOS)
+	return commandSocketPathFor(sBasePath, os.TempDir(), runtime.GOOS)
 }
