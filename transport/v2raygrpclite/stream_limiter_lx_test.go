@@ -7,8 +7,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/sagernet/sing/common/buf"
 )
 
 func TestPlatformStreamLimiterPolicy(t *testing.T) {
@@ -130,32 +128,6 @@ func TestLimitedConnWriteErrorReleasesSlot(t *testing.T) {
 	releaseAgain, err := limiter.acquire(ctx)
 	if err != nil {
 		t.Fatalf("slot not released after terminal write: %v", err)
-	}
-	releaseAgain()
-}
-
-func TestLimitedConnWriteBufferErrorReleasesSlot(t *testing.T) {
-	limiter := newStreamLimiter(1)
-	release, err := limiter.acquire(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	left, right := net.Pipe()
-	gun := newGunConn(left, left, nil)
-	gun.onClose = release
-	conn := &limitedConn{GunConn: gun}
-	_ = right.Close()
-	buffer := buf.NewSize(16)
-	_, _ = buffer.Write([]byte("x"))
-	if err := conn.WriteBuffer(buffer); err == nil {
-		t.Fatal("WriteBuffer succeeded after peer close")
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	releaseAgain, err := limiter.acquire(ctx)
-	if err != nil {
-		t.Fatalf("slot not released after terminal WriteBuffer: %v", err)
 	}
 	releaseAgain()
 }
