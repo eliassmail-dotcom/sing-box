@@ -6,8 +6,8 @@
 - [x] Добавить exactly-once release на Close и terminal I/O.
 - [x] Добавить тесты policy, admission/release, cancellation, EOF и concurrent Close.
 - [x] Добавить отдельный lx-ci job для gofmt, vet и race suite.
-- [ ] Подтвердить полный lx CI и native build.
+- [x] Подтвердить полный lx CI и native build (run 49756641386: PASS).
 - [ ] Сверить branch/commit и включить core в iOS build.
 - [ ] Измерить peak/return RSS на реальном iPhone при 16/17/32/54 потоках.
 - [ ] Проверить throughput/latency и получить owner acceptance лимита.
-- [ ] После подтверждения обновить SPEC статус и implementation report.
+- [x] Обновить SPEC статус и implementation report; статус I до полевого подтверждения.
