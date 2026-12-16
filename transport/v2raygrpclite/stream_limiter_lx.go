@@ -2,7 +2,6 @@ package v2raygrpclite
 
 import (
 	"context"
-	"net"
 	"runtime"
 	"sync"
 )
@@ -59,28 +58,21 @@ func (l *streamLimiter) acquire(ctx context.Context) (func(), error) {
 }
 
 type limitedConn struct {
-	net.Conn
-	release func()
-	once    sync.Once
+	*GunConn
 }
 
 func (c *limitedConn) Read(p []byte) (int, error) {
-	n, err := c.Conn.Read(p)
+	n, err := c.GunConn.Read(p)
 	if err != nil {
-		_ = c.Close()
+		_ = c.GunConn.Close()
 	}
 	return n, err
 }
 
 func (c *limitedConn) Write(p []byte) (int, error) {
-	n, err := c.Conn.Write(p)
+	n, err := c.GunConn.Write(p)
 	if err != nil {
-		_ = c.Close()
+		_ = c.GunConn.Close()
 	}
 	return n, err
-}
-
-func (c *limitedConn) Close() error {
-	defer c.once.Do(c.release)
-	return c.Conn.Close()
 }
