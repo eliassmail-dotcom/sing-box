@@ -2,4 +2,4 @@
 
 Исправление добавлено в `schema/generator.go`: `encoding/json.RawMessage` описывается как unconstrained JSON node до общего guard custom Unmarshaler. Другие custom JSON types остаются под прежней строгой проверкой.
 
-Причина найдена в обязательном Windows job run 49751667833: `TestSchemaGeneratesWithLXTypes` падал на RawMessage field `finalmask_udp.settings`. Повторный CI после исправления ещё не завершён.
+Причина найдена в обязательном Windows job: `TestSchemaGeneratesWithLXTypes` падал на RawMessage field `finalmask_udp.settings`. После точечной поддержки тест прошёл на Windows; полный lx CI и native build также PASS в run 49756641386.
