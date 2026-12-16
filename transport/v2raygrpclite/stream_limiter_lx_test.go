@@ -145,7 +145,7 @@ func TestLimitedConnWriteBufferErrorReleasesSlot(t *testing.T) {
 	gun.onClose = release
 	conn := &limitedConn{GunConn: gun}
 	_ = right.Close()
-	buffer := buf.NewSize(1)
+	buffer := buf.NewSize(16)
 	_, _ = buffer.Write([]byte("x"))
 	if err := conn.WriteBuffer(buffer); err == nil {
 		t.Fatal("WriteBuffer succeeded after peer close")
