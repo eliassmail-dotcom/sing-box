@@ -5,7 +5,7 @@
 | Поле | Значение |
 |------|----------|
 | Тип | B (bug) — ограничение пикового потребления памяти gRPC-lite HTTP/2-клиента на iOS |
-| Статус | O (open) — код и race-тесты добавлены; CI ещё выполняется; измерение на реальном iPhone и field acceptance не выполнены |
+| Статус | I (implemented) — код, тесты, полная LX-сборка и обязательный CI PASS; реальный iPhone memory/throughput acceptance ещё не выполнены |
 | Ветка | `lx-sec-001-grpc-lite-memory` |
 | Build-tag | нет: поведение меняется только на `GOOS=ios`, прочие платформы сохраняют прежний путь |
 | Источник | P0 #4801 / upstream SagerNet/sing-box#4801; владелец дал GO 2026-12-16 |
@@ -35,7 +35,7 @@ gRPC-lite создаёт один streaming HTTP/2 request на каждый п�
 
 ## 4. Реализация и цена мержа
 
-- Новые файлы: `transport/v2raygrpclite/stream_limiter_lx.go`, `stream_limiter_lx_test.go`.
+- Новые файлы: `transport/v2raygrpclite/stream_limiter_lx.go`, `stream_limiter_lx_test.go`. `limitedConn` встраивает `*GunConn`, сохраняя дополнительные интерфейсы; release подключён через `GunConn.onClose`.
 - Один upstream seam: два коротких блока `// lx:begin sec001` в `transport/v2raygrpclite/client.go` — admission в начале `DialContext` и обёртка возвращаемого соединения. Других upstream-файлов не меняется.
 - CI: отдельный `test-grpc-lite` job в `.github/workflows/lx-ci.yml` (gofmt, vet, race).
 - Внешние зависимости и submodule gitlinks не меняются.
