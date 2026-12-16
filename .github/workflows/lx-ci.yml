@@ -48,6 +48,36 @@ env:
   BASE_TAGS: with_gvisor,with_quic,with_dhcp,with_wireguard,with_utls,with_clash_api,with_naive_outbound,with_purego,badlinkname,tfogo_checklinkname0,with_openvpn,with_openconnect,with_tailscale
 
 jobs:
+  format-lx-once:
+    if: github.event_name == 'push' && github.ref_name == 'lx-sec-001-grpc-lite-memory' && contains(github.event.head_commit.message, 'ci: add one-time LX format job')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref_name }}
+          persist-credentials: true
+      - name: gofmt all LX-owned files
+        shell: bash
+        run: |
+          files=$(git ls-files '*.go' | grep -E 'v2rayxhttp|_xhttp|_awg|_lx(_test)?\\.go|_command_lx|^lxd/|trusttunnel' | grep -v '\\.pb\\.go' || true)
+          if [ -n "$files" ]; then
+            echo "$files" | xargs gofmt -w
+          fi
+      - name: Commit formatting-only changes
+        shell: bash
+        run: |
+          if git diff --quiet; then
+            echo "All LX-owned files already formatted"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -u
+          git commit -m "style: gofmt LX downstream files"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
+
   test-grpc-lite:
     name: test-grpc-lite (memory limiter, race)
     runs-on: ubuntu-latest
