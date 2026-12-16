@@ -93,10 +93,9 @@ func TestLimitedConnReadEOFReleasesSlot(t *testing.T) {
 	left, right := net.Pipe()
 	conn := &limitedConn{Conn: left, release: release}
 	_ = right.Close()
-	if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, net.ErrClosed) && err == nil {
-		t.Fatalf("Read error = %v, want terminal error", err)
+	if _, err := conn.Read(make([]byte, 1)); err == nil {
+		t.Fatal("Read succeeded after peer close")
 	}
-	_ = right.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
