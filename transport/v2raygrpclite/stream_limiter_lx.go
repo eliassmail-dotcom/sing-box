@@ -4,6 +4,8 @@ import (
 	"context"
 	"runtime"
 	"sync"
+
+	"github.com/sagernet/sing/common/buf"
 )
 
 const iosMaxConcurrentGRPCStreams = 16
@@ -75,4 +77,12 @@ func (c *limitedConn) Write(p []byte) (int, error) {
 		_ = c.GunConn.Close()
 	}
 	return n, err
+}
+
+func (c *limitedConn) WriteBuffer(buffer *buf.Buffer) error {
+	err := c.GunConn.WriteBuffer(buffer)
+	if err != nil {
+		_ = c.GunConn.Close()
+	}
+	return err
 }
