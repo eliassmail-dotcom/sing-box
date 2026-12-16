@@ -104,6 +104,9 @@ func (c *Client) DialContext(ctx context.Context) (net.Conn, error) {
 	conn := newLateGunConn(pipeInWriter, cancel)
 	keepSession := adapter.KeepSessionFromContext(ctx)
 	conn.onClose = func() {
+		// lx:begin sec001
+		release()
+		// lx:end sec001
 		if c.closeIdle.Load() && !keepSession {
 			c.transport.CloseIdleConnections()
 		}
@@ -146,7 +149,7 @@ func (c *Client) DialContext(ctx context.Context) (net.Conn, error) {
 		}
 	}()
 	// lx:begin sec001
-	return &limitedConn{Conn: conn, release: release}, nil
+	return &limitedConn{GunConn: conn}, nil
 	// lx:end sec001
 }
 
