@@ -106,6 +106,28 @@ func TestLimitedConnReadEOFReleasesSlot(t *testing.T) {
 	releaseAgain()
 }
 
+func TestLimitedConnWriteErrorReleasesSlot(t *testing.T) {
+	limiter := newStreamLimiter(1)
+	release, err := limiter.acquire(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	left, right := net.Pipe()
+	conn := &limitedConn{Conn: left, release: release}
+	_ = right.Close()
+	if _, err := conn.Write([]byte("x")); err == nil {
+		t.Fatal("Write succeeded after peer close")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	releaseAgain, err := limiter.acquire(ctx)
+	if err != nil {
+		t.Fatalf("slot not released after terminal write: %v", err)
+	}
+	releaseAgain()
+}
+
 func TestLimitedConnConcurrentCloseReleasesOnce(t *testing.T) {
 	limiter := newStreamLimiter(1)
 	release, err := limiter.acquire(context.Background())
