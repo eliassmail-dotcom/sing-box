@@ -19,7 +19,7 @@ jobs:
       - name: gofmt all LX-owned files
         shell: bash
         run: |
-          files=$(git ls-files '*.go' | grep -E 'v2rayxhttp|_xhttp|_awg|_lx(_test)?\\.go|_command_lx|^lxd/|trusttunnel' | grep -v '\\.pb\\.go' || true)
+          files=$(git ls-files '*.go' | grep -E 'v2rayxhttp|_xhttp|_awg|_lx|_command_lx|^lxd/|trusttunnel' | grep -v '\.pb\.go' || true)
           if [ -n "$files" ]; then
             echo "$files" | xargs gofmt -w
           fi
