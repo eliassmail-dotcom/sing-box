@@ -64,6 +64,22 @@ type limitedConn struct {
 	once    sync.Once
 }
 
+func (c *limitedConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if err != nil {
+		_ = c.Close()
+	}
+	return n, err
+}
+
+func (c *limitedConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	if err != nil {
+		_ = c.Close()
+	}
+	return n, err
+}
+
 func (c *limitedConn) Close() error {
 	defer c.once.Do(c.release)
 	return c.Conn.Close()
