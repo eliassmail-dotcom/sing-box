@@ -149,8 +149,11 @@ func (c *Client) DialContext(ctx context.Context) (net.Conn, error) {
 		}
 	}()
 	// lx:begin sec001
-	return &limitedConn{GunConn: conn}, nil
+	if iosGRPCStreamLimiter != nil {
+		return &limitedConn{GunConn: conn}, nil
+	}
 	// lx:end sec001
+	return conn, nil
 }
 
 func (c *Client) MultiplexEnabled() bool {
