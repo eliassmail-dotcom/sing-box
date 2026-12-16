@@ -7,8 +7,8 @@ import (
 	"context"
 	"crypto/ecdh"
 	"crypto/rand"
-	"reflect"
 	"encoding/base64"
+	"reflect"
 	"testing"
 
 	"github.com/sagernet/sing-box/adapter"
@@ -131,7 +131,7 @@ func TestVLESSSniffGuardPreservesActualWarmup(t *testing.T) {
 		}
 		guard := lxsniffguard.New(lxsniffguard.Config{
 			Policy: option.LXSniffGuardResolved{TLS: option.LXSniffGuardSectionResolved{
-				Method: option.LXSniffGuardTLSRecordFragment,
+				Method:      option.LXSniffGuardTLSRecordFragment,
 				DetourTypes: map[string]string{option.LXSniffGuardDirect: option.LXSniffGuardClean},
 			}},
 			Nodes: map[string]lxsniffguard.NodeInfo{"warm": {Type: "vless", SNIMismatch: true}},
@@ -152,11 +152,15 @@ func TestVLESSSniffGuardPreservesActualWarmup(t *testing.T) {
 				m := typ.Method(i)
 				out[m.Name] = reflect.FuncOf(func() []reflect.Type {
 					args := make([]reflect.Type, m.Type.NumIn()-1)
-					for j := range args { args[j] = m.Type.In(j+1) }
+					for j := range args {
+						args[j] = m.Type.In(j + 1)
+					}
 					return args
 				}(), func() []reflect.Type {
 					results := make([]reflect.Type, m.Type.NumOut())
-					for j := range results { results[j] = m.Type.Out(j) }
+					for j := range results {
+						results[j] = m.Type.Out(j)
+					}
 					return results
 				}(), m.Type.IsVariadic())
 			}
