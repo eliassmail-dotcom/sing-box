@@ -86,6 +86,12 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 }
 
 func (c *Client) DialContext(ctx context.Context) (net.Conn, error) {
+	// lx:begin sec001
+	release, err := acquireGRPCStream(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// lx:end sec001
 	pipeInReader, pipeInWriter := io.Pipe()
 	requestCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	request := &http.Request{
@@ -98,6 +104,9 @@ func (c *Client) DialContext(ctx context.Context) (net.Conn, error) {
 	conn := newLateGunConn(pipeInWriter, cancel)
 	keepSession := adapter.KeepSessionFromContext(ctx)
 	conn.onClose = func() {
+		// lx:begin sec001
+		release()
+		// lx:end sec001
 		if c.closeIdle.Load() && !keepSession {
 			c.transport.CloseIdleConnections()
 		}
@@ -139,6 +148,11 @@ func (c *Client) DialContext(ctx context.Context) (net.Conn, error) {
 			conn.setup(response.Body, nil)
 		}
 	}()
+	// lx:begin sec001
+	if iosGRPCStreamLimiter != nil {
+		return &limitedConn{GunConn: conn}, nil
+	}
+	// lx:end sec001
 	return conn, nil
 }
 
