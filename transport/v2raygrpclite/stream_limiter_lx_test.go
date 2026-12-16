@@ -91,7 +91,9 @@ func TestLimitedConnReadEOFReleasesSlot(t *testing.T) {
 		t.Fatal(err)
 	}
 	left, right := net.Pipe()
-	conn := &limitedConn{Conn: left, release: release}
+	gun := newGunConn(left, left, nil)
+	gun.onClose = release
+	conn := &limitedConn{GunConn: gun}
 	_ = right.Close()
 	if _, err := conn.Read(make([]byte, 1)); err == nil {
 		t.Fatal("Read succeeded after peer close")
@@ -113,7 +115,9 @@ func TestLimitedConnWriteErrorReleasesSlot(t *testing.T) {
 		t.Fatal(err)
 	}
 	left, right := net.Pipe()
-	conn := &limitedConn{Conn: left, release: release}
+	gun := newGunConn(left, left, nil)
+	gun.onClose = release
+	conn := &limitedConn{GunConn: gun}
 	_ = right.Close()
 	if _, err := conn.Write([]byte("x")); err == nil {
 		t.Fatal("Write succeeded after peer close")
@@ -136,7 +140,9 @@ func TestLimitedConnConcurrentCloseReleasesOnce(t *testing.T) {
 	}
 	left, right := net.Pipe()
 	defer right.Close()
-	conn := &limitedConn{Conn: left, release: release}
+	gun := newGunConn(left, left, nil)
+	gun.onClose = release
+	conn := &limitedConn{GunConn: gun}
 
 	var wg sync.WaitGroup
 	for range 8 {
