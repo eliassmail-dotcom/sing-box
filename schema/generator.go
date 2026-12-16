@@ -85,6 +85,11 @@ func (g *generator) Describe(valueType reflect.Type) (*Node, error) {
 		})
 	case memoryBytesType, networkBytesCompatType:
 		return AnyOf(UnsignedNode(64), StringNode()), nil
+	// lx:begin schema-rawmessage
+	case reflect.TypeFor[stdjson.RawMessage]():
+		// Keep this before the generic UnmarshalJSON guard: RawMessage accepts any JSON value.
+		return &Node{}, nil
+	// lx:end schema-rawmessage
 	}
 	if isListable(valueType) {
 		elementNode, err := g.Describe(valueType.Elem())

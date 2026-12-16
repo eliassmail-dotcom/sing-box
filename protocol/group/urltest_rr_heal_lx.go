@@ -946,7 +946,7 @@ type rrCheck struct {
 	// reserved are the places of granted decisive parts not used yet: by a decisive
 	// probe waiting to start or by a control after.
 	reserved int
-	places int // physical endpoint places per logical probe (configured max: 3)
+	places   int // physical endpoint places per logical probe (configured max: 3)
 	launched int // the probes the round started; none: no round (W1)
 }
 
@@ -1179,7 +1179,7 @@ func (c *rrCheck) found(node adapter.Outbound) {
 		}
 		members := nodes[start:end]
 		c.request((end-start+1)*places, func() {
-			c.reserved += (len(members) + 1)*places
+			c.reserved += (len(members) + 1) * places
 			c.waiting = append(c.waiting, members...)
 			c.startDecisive()
 		})

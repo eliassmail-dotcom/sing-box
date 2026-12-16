@@ -260,7 +260,10 @@ func TestHold_moveOnDialFailure(t *testing.T) {
 	// nondeterministic even though the production penalty selector is correct.
 	// Explicitly seed measured history for b/c after verifying the initial
 	// selection; test the failover ranking independently from probe scheduling.
-	for _, candidate := range []struct { tag string; delay uint16 }{
+	for _, candidate := range []struct {
+		tag   string
+		delay uint16
+	}{
 		{"b", 80}, {"c", 20},
 	} {
 		history := g.history.LoadURLTestHistory(candidate.tag)

@@ -10,7 +10,7 @@ import (
 
 const (
 	failoverTriggerNum, failoverTriggerDen = 2, 1
-	failoverMoveNum, failoverMoveDen = 3, 2
+	failoverMoveNum, failoverMoveDen       = 3, 2
 )
 
 func slowerBy(delay, than uint16, num, den int) bool {

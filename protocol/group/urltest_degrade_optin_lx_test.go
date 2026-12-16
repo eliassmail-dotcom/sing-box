@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sagernet/sing/common/logger"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing/common/json"
+	"github.com/sagernet/sing/common/logger"
 
 	N "github.com/sagernet/sing/common/network"
 )
@@ -120,32 +120,41 @@ func TestDegrade_ratios(t *testing.T) {
 func TestDegrade_disabledHoldsSlowNode(t *testing.T) {
 	a := newFailoverNode("a", 10*time.Millisecond)
 	b := newFailoverNode("b", 100*time.Millisecond)
-	g := newFailoverTestGroup(t,a,b)
+	g := newFailoverTestGroup(t, a, b)
 	if _, err := g.urlTest(context.Background(), false); err != nil {
 		t.Fatal(err)
 	}
-	assertSelected(t,g,N.NetworkTCP,a)
-	a.latency = 800*time.Millisecond
-	resetDials(a,b)
-	tick(t,g)
-	assertDials(t,a,1)
-	assertDials(t,b,0)
-	assertSelected(t,g,N.NetworkTCP,a)
+	assertSelected(t, g, N.NetworkTCP, a)
+	a.latency = 800 * time.Millisecond
+	resetDials(a, b)
+	tick(t, g)
+	assertDials(t, a, 1)
+	assertDials(t, b, 0)
+	assertSelected(t, g, N.NetworkTCP, a)
 }
 
 func TestDegrade_configOptIn(t *testing.T) {
-	for _, tc := range []struct{ body string; wantError, enabled bool }{
-		{`{"outbounds":["a"],"mode":"fastest","tolerance":false}`,false,false},
-		{`{"outbounds":["a"],"mode":"fastest","tolerance":false,"degradation_detection":false}`,false,false},
-		{`{"outbounds":["a"],"mode":"fastest","tolerance":false,"degradation_detection":true}`,false,true},
-		{`{"outbounds":["a"],"mode":"fastest","tolerance":50,"degradation_detection":true}`,true,false},
-		{`{"outbounds":["a"],"mode":"failover","degradation_detection":true}`,true,false},
-		{`{"outbounds":["a"],"mode":"balancer","degradation_detection":true}`,true,false},
+	for _, tc := range []struct {
+		body               string
+		wantError, enabled bool
+	}{
+		{`{"outbounds":["a"],"mode":"fastest","tolerance":false}`, false, false},
+		{`{"outbounds":["a"],"mode":"fastest","tolerance":false,"degradation_detection":false}`, false, false},
+		{`{"outbounds":["a"],"mode":"fastest","tolerance":false,"degradation_detection":true}`, false, true},
+		{`{"outbounds":["a"],"mode":"fastest","tolerance":50,"degradation_detection":true}`, true, false},
+		{`{"outbounds":["a"],"mode":"failover","degradation_detection":true}`, true, false},
+		{`{"outbounds":["a"],"mode":"balancer","degradation_detection":true}`, true, false},
 	} {
 		var options option.URLTestOutboundOptions
-		if err:=json.UnmarshalContextDisallowUnknownFields(context.Background(),[]byte(tc.body),&options);err!=nil {t.Fatal(err)}
-		out, err:=NewURLTest(context.Background(),nil,logger.NOP(),"g",options)
-		if (err!=nil)!=tc.wantError {t.Fatalf("%s: %v",tc.body,err)}
-		if err==nil && out.(*URLTest).degradationDetection!=tc.enabled {t.Fatalf("wrong option: %s",tc.body)}
+		if err := json.UnmarshalContextDisallowUnknownFields(context.Background(), []byte(tc.body), &options); err != nil {
+			t.Fatal(err)
+		}
+		out, err := NewURLTest(context.Background(), nil, logger.NOP(), "g", options)
+		if (err != nil) != tc.wantError {
+			t.Fatalf("%s: %v", tc.body, err)
+		}
+		if err == nil && out.(*URLTest).degradationDetection != tc.enabled {
+			t.Fatalf("wrong option: %s", tc.body)
+		}
 	}
 }
