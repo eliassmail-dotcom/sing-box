@@ -86,6 +86,10 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 }
 
 func (c *Client) DialContext(ctx context.Context) (net.Conn, error) {
+	release, err := acquireGRPCStream(ctx)
+	if err != nil {
+		return nil, err
+	}
 	pipeInReader, pipeInWriter := io.Pipe()
 	requestCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	request := &http.Request{
@@ -139,7 +143,7 @@ func (c *Client) DialContext(ctx context.Context) (net.Conn, error) {
 			conn.setup(response.Body, nil)
 		}
 	}()
-	return conn, nil
+	return &limitedConn{Conn: conn, release: release}, nil
 }
 
 func (c *Client) MultiplexEnabled() bool {
