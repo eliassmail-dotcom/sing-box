@@ -84,6 +84,29 @@ func TestStreamLimiterCancellation(t *testing.T) {
 	}
 }
 
+func TestLimitedConnReadEOFReleasesSlot(t *testing.T) {
+	limiter := newStreamLimiter(1)
+	release, err := limiter.acquire(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	left, right := net.Pipe()
+	conn := &limitedConn{Conn: left, release: release}
+	_ = right.Close()
+	if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, net.ErrClosed) && err == nil {
+		t.Fatalf("Read error = %v, want terminal error", err)
+	}
+	_ = right.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	releaseAgain, err := limiter.acquire(ctx)
+	if err != nil {
+		t.Fatalf("slot not released after terminal read: %v", err)
+	}
+	releaseAgain()
+}
+
 func TestLimitedConnConcurrentCloseReleasesOnce(t *testing.T) {
 	limiter := newStreamLimiter(1)
 	release, err := limiter.acquire(context.Background())
