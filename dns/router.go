@@ -1292,6 +1292,12 @@ func (r *Router) Exchange(ctx context.Context, message *mDNS.Msg, options adapte
 		return earlyResponse, err
 	}
 	ctx = exchangeCtx.ctx
+	// lx:begin sec002 — HTTPS/SVCB answers of faked domains carry no cacheable real hints.
+	sanitizeHints := options.Transport == nil && r.fakeIPHintSanitize(ctx, exchangeCtx.rules, message)
+	if sanitizeHints {
+		options.DisableCache = true
+	}
+	// lx:end sec002
 	var (
 		response  *mDNS.Msg
 		transport adapter.DNSTransport
@@ -1311,6 +1317,11 @@ func (r *Router) Exchange(ctx context.Context, message *mDNS.Msg, options adapte
 	if err != nil {
 		return nil, err
 	}
+	// lx:begin sec002
+	if sanitizeHints {
+		stripFakeIPAddressHints(response)
+	}
+	// lx:end sec002
 	if !options.DisableReverseMapping {
 		r.recordReverseMapping(message, response, transport)
 	}
@@ -1324,31 +1335,42 @@ func (r *Router) ExchangeAsync(ctx context.Context, message *mDNS.Msg, options a
 		return
 	}
 	ctx = exchangeCtx.ctx
+	// lx:begin sec002 — HTTPS/SVCB answers of faked domains carry no cacheable real hints.
+	sanitizeHints := options.Transport == nil && r.fakeIPHintSanitize(ctx, exchangeCtx.rules, message)
+	if sanitizeHints {
+		options.DisableCache = true
+	}
+	// lx:end sec002
 	if options.Transport != nil {
 		transport := options.Transport
 		r.client.ExchangeAsync(ctx, transport, message, r.finalizeExchangeOptions(options), nil, func(response *mDNS.Msg, exchangeErr error) {
-			r.finishExchangeAsync(message, options, transport, response, exchangeErr, callback)
+			r.finishExchangeAsync(message, options, transport, response, exchangeErr, false, callback)
 		})
 	} else if !exchangeCtx.legacyDNSMode {
 		r.exchangeWithRulesAsync(ctx, exchangeCtx.rules, message, options, true, func(result exchangeWithRulesResult) {
 			if result.err != nil && result.rejectAction == nil {
 				r.logger.ErrorContext(ctx, E.Cause(result.err, "exchange failed for ", FormatQuestion(message.Question[0].String())))
 			}
-			r.finishExchangeAsync(message, options, result.transport, result.response, result.err, callback)
+			r.finishExchangeAsync(message, options, result.transport, result.response, result.err, sanitizeHints, callback)
 		})
 	} else {
 		go func() {
 			response, transport, exchangeErr := r.exchangeLegacy(ctx, exchangeCtx, message, options)
-			r.finishExchangeAsync(message, options, transport, response, exchangeErr, callback)
+			r.finishExchangeAsync(message, options, transport, response, exchangeErr, sanitizeHints, callback)
 		}()
 	}
 }
 
-func (r *Router) finishExchangeAsync(message *mDNS.Msg, options adapter.DNSQueryOptions, transport adapter.DNSTransport, response *mDNS.Msg, err error, callback func(response *mDNS.Msg, err error)) {
+func (r *Router) finishExchangeAsync(message *mDNS.Msg, options adapter.DNSQueryOptions, transport adapter.DNSTransport, response *mDNS.Msg, err error, sanitizeHints bool, callback func(response *mDNS.Msg, err error)) {
 	if err != nil {
 		callback(nil, err)
 		return
 	}
+	// lx:begin sec002
+	if sanitizeHints {
+		stripFakeIPAddressHints(response)
+	}
+	// lx:end sec002
 	if !options.DisableReverseMapping {
 		r.recordReverseMapping(message, response, transport)
 	}
