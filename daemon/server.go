@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"crypto/subtle"
 	"strings"
 
 	"google.golang.org/grpc"
@@ -59,8 +60,16 @@ func authenticate(ctx context.Context, secret string) error {
 		return status.Error(codes.Unauthenticated, "missing authorization")
 	}
 	token, isBearer := strings.CutPrefix(values[0], "Bearer ")
-	if !isBearer || token != secret {
+	if !isBearer || !sec003SecretEqual(token, secret) {
 		return status.Error(codes.Unauthenticated, "invalid authorization")
 	}
 	return nil
+}
+
+// sec003: compare bearer secrets in constant time.
+func sec003SecretEqual(token, secret string) bool {
+	if len(token) != len(secret) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(token), []byte(secret)) == 1
 }

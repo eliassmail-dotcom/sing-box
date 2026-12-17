@@ -28,6 +28,21 @@ import (
 	"go4.org/netipx"
 )
 
+// sec003: remote rule-set downloads are untrusted network input and must be
+// bounded before they are parsed and cached.
+const sec003MaxRemoteRuleSetBytes = 64 << 20
+
+func limitedReadAll(reader io.Reader, limit int64) ([]byte, error) {
+	content, err := io.ReadAll(io.LimitReader(reader, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(content)) > limit {
+		return nil, E.New("rule-set exceeds size limit of ", limit, " bytes")
+	}
+	return content, nil
+}
+
 var _ adapter.RuleSet = (*RemoteRuleSet)(nil)
 
 type RemoteRuleSet struct {
@@ -273,7 +288,7 @@ func (s *RemoteRuleSet) fetch(ctx context.Context, isStart bool) error {
 	default:
 		return E.New("unexpected status: ", response.Status)
 	}
-	content, err := io.ReadAll(response.Body)
+	content, err := limitedReadAll(response.Body, sec003MaxRemoteRuleSetBytes)
 	if err != nil {
 		return err
 	}
