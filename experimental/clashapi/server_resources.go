@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/sagernet/sing-box/adapter"
 	C "github.com/sagernet/sing-box/constant"
@@ -17,6 +18,15 @@ import (
 	M "github.com/sagernet/sing/common/metadata"
 	"github.com/sagernet/sing/common/ntp"
 	"github.com/sagernet/sing/service/filemanager"
+)
+
+// sec003: limits for the external UI archive download (untrusted network input).
+const (
+	sec003MaxExternalUIBytes             = 64 << 20
+	sec003MaxExternalUIUncompressedBytes = 256 << 20
+	sec003MaxExternalUIFiles             = 4096
+	sec003ExternalUIDownloadTimeout      = 2 * time.Minute
+	sec003ExternalUIHeaderTimeout        = 30 * time.Second
 )
 
 func (s *Server) checkAndDownloadExternalUI() {
@@ -55,9 +65,12 @@ func (s *Server) downloadExternalUI() error {
 	}
 	s.logger.Info("downloading external ui using outbound/", detour.Type(), "[", detour.Tag(), "]")
 	httpClient := &http.Client{
+		// sec003: bound the external UI download (body, headers and total time)
+		Timeout: sec003ExternalUIDownloadTimeout,
 		Transport: &http.Transport{
-			ForceAttemptHTTP2:   true,
-			TLSHandshakeTimeout: C.TCPTimeout,
+			ForceAttemptHTTP2:     true,
+			TLSHandshakeTimeout:   C.TCPTimeout,
+			ResponseHeaderTimeout: sec003ExternalUIHeaderTimeout,
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 				return detour.DialContext(ctx, network, M.ParseSocksaddr(addr))
 			},
@@ -89,16 +102,29 @@ func (s *Server) downloadZIP(body io.Reader, output string) error {
 		return err
 	}
 	defer filemanager.Remove(s.ctx, tempFile.Name())
-	_, err = io.Copy(tempFile, body)
+	written, err := io.Copy(tempFile, io.LimitReader(body, sec003MaxExternalUIBytes+1))
 	tempFile.Close()
 	if err != nil {
 		return err
+	}
+	if written > sec003MaxExternalUIBytes {
+		return E.New("external UI archive exceeds size limit")
 	}
 	reader, err := zip.OpenReader(tempFile.Name())
 	if err != nil {
 		return err
 	}
 	defer reader.Close()
+	if len(reader.File) > sec003MaxExternalUIFiles {
+		return E.New("external UI archive has too many entries")
+	}
+	var totalSize uint64
+	for _, file := range reader.File {
+		totalSize += file.UncompressedSize64
+		if totalSize > sec003MaxExternalUIUncompressedBytes {
+			return E.New("external UI archive exceeds uncompressed size limit")
+		}
+	}
 	trimDir := zipIsInSingleDirectory(reader.File)
 	for _, file := range reader.File {
 		if file.FileInfo().IsDir() {

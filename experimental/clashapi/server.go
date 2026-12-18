@@ -3,6 +3,7 @@ package clashapi
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"errors"
 	"net"
 	"net/http"
@@ -75,17 +76,14 @@ func NewServer(ctx context.Context, logFactory log.ObservableFactory, options op
 	}
 	chiRouter := chi.NewRouter()
 	s := &Server{
-		ctx:       ctx,
-		network:   service.FromContext[adapter.NetworkManager](ctx),
-		router:    service.FromContext[adapter.Router](ctx),
-		dnsRouter: service.FromContext[adapter.DNSRouter](ctx),
-		outbound:  service.FromContext[adapter.OutboundManager](ctx),
-		endpoint:  service.FromContext[adapter.EndpointManager](ctx),
-		logger:    logFactory.NewLogger("clash-api"),
-		httpServer: &http.Server{
-			Addr:    options.ExternalController,
-			Handler: chiRouter,
-		},
+		ctx:                      ctx,
+		network:                  service.FromContext[adapter.NetworkManager](ctx),
+		router:                   service.FromContext[adapter.Router](ctx),
+		dnsRouter:                service.FromContext[adapter.DNSRouter](ctx),
+		outbound:                 service.FromContext[adapter.OutboundManager](ctx),
+		endpoint:                 service.FromContext[adapter.EndpointManager](ctx),
+		logger:                   logFactory.NewLogger("clash-api"),
+		httpServer:               newLocalHTTPServer(options.ExternalController, chiRouter),
 		trafficManager:           trafficManager,
 		urlTestHistory:           urlTestHistory,
 		clashMode:                clashMode,
@@ -113,6 +111,7 @@ func NewServer(ctx context.Context, logFactory log.ObservableFactory, options op
 	chiRouter.Use(cors.Handler)
 	chiRouter.Group(func(r chi.Router) {
 		r.Use(authentication(options.Secret))
+		r.Use(sec003LimitBody)
 		r.Get("/", hello(options.ExternalUI != ""))
 		r.Get("/logs", getLogs(s.ctx, logFactory))
 		r.Get("/traffic", traffic(s.ctx, trafficManager))
@@ -192,7 +191,7 @@ func authentication(serverSecret string) func(next http.Handler) http.Handler {
 			// Browser websocket not support custom header
 			if r.Header.Get("Upgrade") == "websocket" && r.URL.Query().Get("token") != "" {
 				token := r.URL.Query().Get("token")
-				if token != serverSecret {
+				if !sec003SecretEqual(token, serverSecret) {
 					render.Status(r, http.StatusUnauthorized)
 					render.JSON(w, r, ErrUnauthorized)
 					return
@@ -205,7 +204,7 @@ func authentication(serverSecret string) func(next http.Handler) http.Handler {
 			bearer, token, found := strings.Cut(header, " ")
 
 			hasInvalidHeader := bearer != "Bearer"
-			hasInvalidSecret := !found || token != serverSecret
+			hasInvalidSecret := !found || !sec003SecretEqual(token, serverSecret)
 			if hasInvalidHeader || hasInvalidSecret {
 				render.Status(r, http.StatusUnauthorized)
 				render.JSON(w, r, ErrUnauthorized)
@@ -215,6 +214,47 @@ func authentication(serverSecret string) func(next http.Handler) http.Handler {
 		}
 		return http.HandlerFunc(fn)
 	}
+}
+
+// sec003: local control interfaces hardening (SEC-003).
+// The clash API is a loopback management interface: connections carry short
+// read-header and idle limits, request bodies are capped, and secrets are
+// compared in constant time. Streaming endpoints (websocket traffic, logs and
+// connections) stay open, so the global ReadTimeout/WriteTimeout are not set.
+const (
+	sec003LocalHeaderTimeout = 10 * time.Second
+	sec003LocalIdleTimeout   = 60 * time.Second
+	sec003LocalMaxHeaderSize = 1 << 20
+	sec003LocalMaxBodySize   = 1 << 20
+)
+
+func newLocalHTTPServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: sec003LocalHeaderTimeout,
+		IdleTimeout:       sec003LocalIdleTimeout,
+		MaxHeaderBytes:    sec003LocalMaxHeaderSize,
+	}
+}
+
+func sec003SecretEqual(token, serverSecret string) bool {
+	if len(token) != len(serverSecret) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(token), []byte(serverSecret)) == 1
+}
+
+func sec003LimitBody(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPost, http.MethodPut, http.MethodPatch:
+			if r.Body != nil {
+				r.Body = http.MaxBytesReader(w, r.Body, sec003LocalMaxBodySize)
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func hello(redirect bool) func(w http.ResponseWriter, r *http.Request) {

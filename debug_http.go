@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"strings"
+	"time"
 
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
@@ -63,6 +64,10 @@ func startDebugHTTPServer(options option.DebugOptions) (*http.Server, error) {
 	server := &http.Server{
 		Addr:    options.Listen,
 		Handler: r,
+		// sec003: bound slow clients on the debug/pprof control listener
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 	listener, err := net.Listen(M.NetworkFromNetAddr(N.NetworkTCP, M.ParseSocksaddr(options.Listen).Addr), options.Listen)
 	if err != nil {

@@ -2,6 +2,7 @@ package libbox
 
 import (
 	"context"
+	"crypto/subtle"
 	"net"
 	"os"
 	"path/filepath"
@@ -102,8 +103,22 @@ func NewCommandServer(handler CommandServerHandler, platformInterface PlatformIn
 	return server, nil
 }
 
+// sec003: the command server only listens on a Unix socket or on 127.0.0.1, and
+// the shared secret is still compared in constant time. An empty secret keeps
+// the legacy unauthenticated transport used by desktop builds.
+func sec003CommandAuthEnabled(secret string) bool {
+	return secret != ""
+}
+
+func sec003CommandSecretEqual(token, secret string) bool {
+	if len(token) != len(secret) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(token), []byte(secret)) == 1
+}
+
 func unaryAuthInterceptor(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-	if sCommandServerSecret == "" {
+	if !sec003CommandAuthEnabled(sCommandServerSecret) {
 		return handler(ctx, req)
 	}
 	md, ok := metadata.FromIncomingContext(ctx)
@@ -114,14 +129,14 @@ func unaryAuthInterceptor(ctx context.Context, req any, info *grpc.UnaryServerIn
 	if len(values) == 0 {
 		return nil, status.Error(codes.Unauthenticated, "missing authentication secret")
 	}
-	if values[0] != sCommandServerSecret {
+	if !sec003CommandSecretEqual(values[0], sCommandServerSecret) {
 		return nil, status.Error(codes.Unauthenticated, "invalid authentication secret")
 	}
 	return handler(ctx, req)
 }
 
 func streamAuthInterceptor(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
-	if sCommandServerSecret == "" {
+	if !sec003CommandAuthEnabled(sCommandServerSecret) {
 		return handler(srv, ss)
 	}
 	md, ok := metadata.FromIncomingContext(ss.Context())
@@ -132,7 +147,7 @@ func streamAuthInterceptor(srv any, ss grpc.ServerStream, info *grpc.StreamServe
 	if len(values) == 0 {
 		return status.Error(codes.Unauthenticated, "missing authentication secret")
 	}
-	if values[0] != sCommandServerSecret {
+	if !sec003CommandSecretEqual(values[0], sCommandServerSecret) {
 		return status.Error(codes.Unauthenticated, "invalid authentication secret")
 	}
 	return handler(srv, ss)

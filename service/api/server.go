@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"time"
 
 	"github.com/sagernet/sing-box/adapter"
 	boxService "github.com/sagernet/sing-box/adapter/service"
@@ -88,6 +89,10 @@ func (s *Service) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 		BaseContext: func(net.Listener) context.Context {
 			return ctx
 		},
+		// sec003: bound slow clients on the API control listener
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 	if s.tlsConfig != nil {
 		err := s.tlsConfig.Start()
