@@ -182,9 +182,13 @@ func TestPriorityFallback_ConfigValidation(t *testing.T) {
 }
 
 func TestPriorityFallback_ThreeTierFailureRecoveryAndRotation(t *testing.T) {
+	// The chain-tier ordering must survive scheduler noise: real sleeps
+	// plus an HTTP roundtrip under -race, so keep a wide margin between
+	// the two chain nodes instead of a thin 10ms gap (a busy runner can
+	// invert it).
 	base := newFailoverNode("base", 120*time.Millisecond)
-	chainA := newFailoverNode("chain-a", 80*time.Millisecond)
-	chainB := newFailoverNode("chain-b", 90*time.Millisecond)
+	chainA := newFailoverNode("chain-a", 40*time.Millisecond)
+	chainB := newFailoverNode("chain-b", 160*time.Millisecond)
 	white := newFailoverNode("white", 5*time.Millisecond)
 	g := newFailoverTestGroup(t, base, chainA, chainB, white)
 	g.hold = false

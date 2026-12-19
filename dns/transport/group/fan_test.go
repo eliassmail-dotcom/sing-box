@@ -283,8 +283,13 @@ func TestFanLateSuccessHealsButDoesNotAnswer(t *testing.T) {
 
 func TestResetMidFanDoesNotPoisonFreshTables(t *testing.T) {
 	release := make(chan struct{})
+	entered := make(chan struct{}, 2)
 	gatedFail := func(tag string) *fakeMember {
 		return newFakeMember(tag, func(ctx context.Context, message *mDNS.Msg) (*mDNS.Msg, error) {
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
 			select {
 			case <-release:
 				return nil, E.New("late failure")
@@ -302,9 +307,18 @@ func TestResetMidFanDoesNotPoisonFreshTables(t *testing.T) {
 		defer close(done)
 		_, _ = group.Exchange(context.Background(), testQuery())
 	}()
-	time.Sleep(20 * time.Millisecond) // fan in flight
-	group.Reset()                     // network-change amnesty
-	close(release)                    // members now fail with a LIVE ctx
+	// Deterministic "fan in flight": both members are blocked inside their
+	// handlers before Reset runs - a fixed sleep could race the fan start
+	// under -race on a busy runner and turn the stale fan into a fresh one.
+	for i := 0; i < 2; i++ {
+		select {
+		case <-entered:
+		case <-time.After(10 * time.Second):
+			t.Fatal("fan did not start")
+		}
+	}
+	group.Reset()  // network-change amnesty
+	close(release) // members now fail with a LIVE ctx
 	<-done
 	waitFanSettled(t, group)
 
@@ -316,7 +330,12 @@ func TestResetMidFanDoesNotPoisonFreshTables(t *testing.T) {
 
 func TestResetMidSingleExchangeDoesNotPoison(t *testing.T) {
 	release := make(chan struct{})
+	entered := make(chan struct{}, 1)
 	target := newFakeMember("a", func(ctx context.Context, message *mDNS.Msg) (*mDNS.Msg, error) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
 		select {
 		case <-release:
 			return nil, E.New("late failure")
@@ -336,7 +355,12 @@ func TestResetMidSingleExchangeDoesNotPoison(t *testing.T) {
 		defer close(done)
 		_, _ = group.Exchange(context.Background(), testQuery())
 	}()
-	time.Sleep(20 * time.Millisecond)
+	// Same deterministic in-flight wait as the fan test above.
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("exchange did not start")
+	}
 	group.Reset()
 	close(release)
 	<-done
