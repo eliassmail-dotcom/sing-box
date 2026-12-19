@@ -1,17 +1,17 @@
-name: YC B116 SVC-001 — Claude preset test IPA with verified B115 Libbox and 301 native tests
+name: YC B117 SVC-001 — Claude pool filters and friendly errors test IPA with verified B115 Libbox
 on:
   push:
-    branches: [build/b116-svc001-ios]
+    branches: [build/b117-svc001-ios]
     paths: ['.github/workflows/b97-cs21-settings.yml']
   workflow_dispatch:
 concurrency:
-  group: yc-b116-svc001-ios
+  group: yc-b117-svc001-ios
   cancel-in-progress: true
 permissions:
   contents: read
   actions: read
 env:
-  APPLE_SHA: b7d93a26328da273428527b4eb941c9c75fe7ffe
+  APPLE_SHA: 1ccda37183b43491a7e19131bbd3d5b8c70e63e1
   B107_CORE_SHA: bf88207acf85273619c367de2d5433f6079e026f
   B107_PREFLIGHT_RUN: '48782983185'
   B105_PREFLIGHT_RUN: '48501051029'
@@ -32,7 +32,7 @@ env:
   CORE_PREFLIGHT_SHA: f149c7f49283402e414c184a112c5fff995947fa
   YC_BASE: 3199860281c978eadccc82302eda988af0a7750e
   B54_CORE_SHA: 048ec0280668bf2c311bc36888862273c3da429c
-  LOCAL_GENERATOR_SHA: b7d93a26328da273428527b4eb941c9c75fe7ffe
+  LOCAL_GENERATOR_SHA: 1ccda37183b43491a7e19131bbd3d5b8c70e63e1
 jobs:
   verify-core:
     runs-on: ubuntu-latest
@@ -163,6 +163,9 @@ jobs:
           for marker in ('case .claude', 'Anthropic / Claude', 'claudePresetSelection'):
               assert marker in ui, marker
           assert 'CLAUDE_NODES' in variables
+          generator_ui = Path('ApplicationLibrary/Views/Setting/LocalGeneratorView.swift').read_text()
+          assert 'CLAUDE_NODES' in generator_ui and 'GEMINI_NODES' in generator_ui
+          assert 'friendlyGenerationError' in ui
           print('SVC-001 Claude preset source contract verified')
           PY
       - name: Check settings implementation syntax and transaction contract
@@ -247,6 +250,9 @@ jobs:
           for marker in ('case .claude', 'Anthropic / Claude', 'claudePresetSelection'):
               assert marker in ui, marker
           assert 'CLAUDE_NODES' in variables
+          generator_ui = Path('ApplicationLibrary/Views/Setting/LocalGeneratorView.swift').read_text()
+          assert 'CLAUDE_NODES' in generator_ui and 'GEMINI_NODES' in generator_ui
+          assert 'friendlyGenerationError' in ui
           print('SVC-001 Claude preset source contract verified')
           PY
       - name: Verify compact Config Studio preserves existing functions
@@ -354,7 +360,7 @@ jobs:
           test -s ../apple/Libbox.xcframework/ios-arm64-simulator/Libbox.framework/Libbox
           mkdir -p ../apple/build
           zip -q -r ../apple/build/verified-ios-libbox.zip .
-      - name: Prepare b116 from the verified packaging recipe
+      - name: Prepare b117 from the verified packaging recipe
         working-directory: apple
         run: |
           set -euo pipefail
@@ -364,16 +370,16 @@ jobs:
           s=p.read_text()
           old='CURRENT_PROJECT_VERSION = 51;'
           assert s.count(old)>=10
-          p.write_text(s.replace(old,'CURRENT_PROJECT_VERSION = 116;'))
+          p.write_text(s.replace(old,'CURRENT_PROJECT_VERSION = 117;'))
           p=Path('scripts/build_b51_ios.sh')
           s=p.read_text()
           assert s.count('build=51')==1 and s.count('--build 51')==2
-          s=s.replace('build=51','build=116').replace('--build 51','--build 116')
-          s=s.replace('SFI-b51-LX37-','SFI-b116-1.14.9-XV-config-studio-').replace('b51-signing-tools.zip','b116-signing-tools.zip')
+          s=s.replace('build=51','build=117').replace('--build 51','--build 117')
+          s=s.replace('SFI-b51-LX37-','SFI-b117-1.14.9-XV-config-studio-').replace('b51-signing-tools.zip','b117-signing-tools.zip')
           s=s.replace("'VPNStartupWaitPolicyTests']", "'VPNStartupWaitPolicyTests', 'LocalGeneratorEngineTests', 'IOSOTAUpdateTests', 'TUNSettingsReuseTests', 'CS01CatalogTests', 'VPNFieldRegressionTests', 'CS011ArchitectureTests', 'XVEdgeSwipePolicyTests', 'VPNLifecycleStage2Tests', 'CS012FoundationTests', 'B108DiagnosticsTests', 'B109EffectiveGraphTests', 'ConfigStudioTests']")
           assert s.count('coreVersion="LX.37"')==1
-          s=s.replace('coreVersion="LX.37"', 'coreVersion="1.14.9-xv-b115", coreSourceCommit=os.environ["P0_CORE_SHA"], coreFrameworkRun=int(os.environ["CORE_FRAMEWORK_RUN"]), upstreamSyncCommit=os.environ["SYNC_SHA"], b54CoreCommit=os.environ["B54_CORE_SHA"], localGeneratorVersion="2.0.0+cs2-svc001", localGeneratorSource=os.environ["LOCAL_GENERATOR_SHA"]')
-          s=s.replace('deliveryStatus="Physical iPhone acceptance pending"', 'deliveryStatus="B116 SVC-001 Claude preset engineering test IPA; physical iPhone acceptance pending; no OTA"')
+          s=s.replace('coreVersion="LX.37"', 'coreVersion="1.14.9-xv-b115", coreSourceCommit=os.environ["P0_CORE_SHA"], coreFrameworkRun=int(os.environ["CORE_FRAMEWORK_RUN"]), upstreamSyncCommit=os.environ["SYNC_SHA"], b54CoreCommit=os.environ["B54_CORE_SHA"], localGeneratorVersion="2.0.0+cs2-svc001-r2", localGeneratorSource=os.environ["LOCAL_GENERATOR_SHA"]')
+          s=s.replace('deliveryStatus="Physical iPhone acceptance pending"', 'deliveryStatus="B117 SVC-001 Claude pool filters engineering test IPA; physical iPhone acceptance pending; no OTA"')
           # Reuse the proven recipe; split the native gates and packaging.
           summary = s.index('xcrun xcresulttool get test-results summary')
           archive = s.index('xcodebuild archive -quiet', summary)
@@ -425,7 +431,7 @@ jobs:
           done
       - uses: actions/upload-artifact@v4
         with:
-          name: b116-native-form-evidence
+          name: b117-native-form-evidence
           path: apple/build/UX-evidence/
           if-no-files-found: error
           retention-days: 7
@@ -433,7 +439,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: b116-config-studio-xctest
+          name: b117-config-studio-xctest
           path: |
             apple/build/B51.xcresult
             apple/build/CI-*.xcresult
@@ -455,14 +461,14 @@ jobs:
           python3 - <<'PY'
           import zipfile, plistlib
           from pathlib import Path
-          for ipa in Path('build').glob('SFI-b116-*.ipa'):
+          for ipa in Path('build').glob('SFI-b117-*.ipa'):
               with zipfile.ZipFile(ipa) as z:
                   bundles = [p for p in z.namelist() if p.startswith('Payload/') and (p.endswith('.app/Info.plist') or p.endswith('.appex/Info.plist'))]
                   assert any(p.count('/')==2 and p.endswith('.app/Info.plist') for p in bundles), ipa
                   for p in bundles:
                       info = plistlib.loads(z.read(p))
-                      assert str(info.get('CFBundleVersion')) == '116', (ipa.name, p, info.get('CFBundleVersion'))
-                  print(ipa.name, 'all', len(bundles), 'app/extension build numbers verified: 116')
+                      assert str(info.get('CFBundleVersion')) == '117', (ipa.name, p, info.get('CFBundleVersion'))
+                  print(ipa.name, 'all', len(bundles), 'app/extension build numbers verified: 117')
                   found = []
                   for p in z.namelist():
                       if '/PlugIns/' not in p or not p.endswith('.appex/Info.plist'):
@@ -476,16 +482,16 @@ jobs:
                       found.append(executable)
                   assert len(found) == 1, (ipa, found)
                   print(ipa, found[0], 'First-Light marker linked')
-          assert len(list(Path('build').glob('SFI-b116-*.ipa'))) == 2
+          assert len(list(Path('build').glob('SFI-b117-*.ipa'))) == 2
           PY
       - name: Upload verified IPA
         uses: actions/upload-artifact@v4
         with:
-          name: b116-ux-ios-ipa
+          name: b117-ux-ios-ipa
           path: |
-            apple/build/SFI-b116-1.14.9-XV-config-studio-unsigned.ipa
-            apple/build/SFI-b116-1.14.9-XV-config-studio-portable.ipa
-            apple/build/b116-signing-tools.zip
+            apple/build/SFI-b117-1.14.9-XV-config-studio-unsigned.ipa
+            apple/build/SFI-b117-1.14.9-XV-config-studio-portable.ipa
+            apple/build/b117-signing-tools.zip
             apple/build/verified-ios-libbox.zip
             apple/build/SHA256SUMS
           if-no-files-found: error
