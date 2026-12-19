@@ -459,6 +459,7 @@ func (s *StartedService) readGroupListLx() *Groups {
 		s.fillGroupCountsLx(g)
 		g.Tolerance, g.Hold, g.IntervalSeconds = 0, false, 0
 		g.CheckRunning, g.CheckForced, g.CheckUrgent, g.LastCheckTime = false, false, false, 0
+		g.LastSwitchReason = ""
 		g.Items = leanGroupItemsLx(g.Items, g.Selected, g.SelectedUdp)
 		for _, item := range g.Items {
 			item.Penalties = 0

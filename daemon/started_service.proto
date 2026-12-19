@@ -213,6 +213,10 @@ message Group {
   // urltest mode: balancer — the number of nodes in the rotation pool now (the
   // composition is GetPool); 0 in the other modes and for a selector. lx: SPEC 168.
   int32 pool_size = 17;
+  // The reason of the last switch of the selection of the group (the raw
+  // description of the urltest group's decision); empty before the first switch.
+  // Filled by GetGroup only. lx: SPEC 168.
+  string last_switch_reason = 18;
 
   // lx:end lx_command
 }

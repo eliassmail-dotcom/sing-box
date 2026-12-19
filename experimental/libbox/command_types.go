@@ -62,7 +62,10 @@ type OutboundGroup struct {
 	CheckForced     bool
 	CheckUrgent     bool
 	LastCheckTime   int64
-	itemList        []*OutboundGroupItem
+	// lx: SPEC 168 — the reason of the last switch of the selection; empty before
+	// the first switch. Filled by GetGroup only.
+	LastSwitchReason string
+	itemList         []*OutboundGroupItem
 
 	// lx: SPEC 168 §6.1 — the number of members (GetGroups carries at most 10 of
 	// them) and the size of the rotation pool of a balancer.
@@ -411,15 +414,16 @@ func outboundGroupIteratorFromGRPC(groups *daemon.Groups) OutboundGroupIterator 
 			IsExpand:    g.IsExpand,
 			SelectedUDP: g.SelectedUdp, // lx: SPEC 168
 			// lx: SPEC 168 — the tolerance, the hold, the interval and the state of the runs
-			Tolerance:       g.Tolerance,
-			Hold:            g.Hold,
-			IntervalSeconds: g.IntervalSeconds,
-			CheckRunning:    g.CheckRunning,
-			CheckForced:     g.CheckForced,
-			CheckUrgent:     g.CheckUrgent,
-			LastCheckTime:   g.LastCheckTime,
-			ItemsTotal:      g.ItemsTotal, // lx: SPEC 168 §6.1
-			PoolSize:        g.PoolSize,
+			Tolerance:        g.Tolerance,
+			Hold:             g.Hold,
+			IntervalSeconds:  g.IntervalSeconds,
+			CheckRunning:     g.CheckRunning,
+			CheckForced:      g.CheckForced,
+			CheckUrgent:      g.CheckUrgent,
+			LastCheckTime:    g.LastCheckTime,
+			LastSwitchReason: g.LastSwitchReason, // lx: SPEC 168
+			ItemsTotal:       g.ItemsTotal,       // lx: SPEC 168 §6.1
+			PoolSize:         g.PoolSize,
 		}
 		for _, item := range g.Items {
 			libboxGroup.itemList = append(libboxGroup.itemList, &OutboundGroupItem{

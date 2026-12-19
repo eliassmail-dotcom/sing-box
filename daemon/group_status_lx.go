@@ -11,6 +11,7 @@ type urlTestStatusLx interface {
 	ToleranceLx() (ms uint16, hold bool)
 	IntervalLx() time.Duration
 	RunStateLx() (running bool, forced bool, urgent bool, lastEnd time.Time)
+	LastSwitchReasonLx() string
 	PenaltiesLx() map[string]int32
 }
 
@@ -25,6 +26,7 @@ func fillURLTestStatusLx(g *Group, provider urlTestStatusLx) {
 	if !lastEnd.IsZero() {
 		g.LastCheckTime = lastEnd.Unix()
 	}
+	g.LastSwitchReason = provider.LastSwitchReasonLx()
 }
 
 // lx:end SPEC 168

@@ -959,9 +959,12 @@ type Group struct {
 	ItemsTotal int32 `protobuf:"varint,16,opt,name=items_total,json=itemsTotal,proto3" json:"items_total,omitempty"`
 	// urltest mode: balancer — the number of nodes in the rotation pool now (the
 	// composition is GetPool); 0 in the other modes and for a selector. lx: SPEC 168.
-	PoolSize      int32 `protobuf:"varint,17,opt,name=pool_size,json=poolSize,proto3" json:"pool_size,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	PoolSize int32 `protobuf:"varint,17,opt,name=pool_size,json=poolSize,proto3" json:"pool_size,omitempty"`
+	// The reason of the last switch of the selection of the group; empty before the
+	// first switch. Filled by GetGroup only. lx: SPEC 168.
+	LastSwitchReason string `protobuf:"bytes,18,opt,name=last_switch_reason,json=lastSwitchReason,proto3" json:"last_switch_reason,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *Group) Reset() {
@@ -1111,6 +1114,13 @@ func (x *Group) GetPoolSize() int32 {
 		return x.PoolSize
 	}
 	return 0
+}
+
+func (x *Group) GetLastSwitchReason() string {
+	if x != nil {
+		return x.LastSwitchReason
+	}
+	return ""
 }
 
 type GroupItem struct {
@@ -11156,7 +11166,7 @@ const file_daemon_started_service_proto_rawDesc = "" +
 	"\rmemoryRuntime\x18\n" +
 	" \x01(\x04R\rmemoryRuntime\"-\n" +
 	"\x06Groups\x12#\n" +
-	"\x05group\x18\x01 \x03(\v2\r.daemon.GroupR\x05group\"\x93\x04\n" +
+	"\x05group\x18\x01 \x03(\v2\r.daemon.GroupR\x05group\"\xc1\x04\n" +
 	"\x05Group\x12\x10\n" +
 	"\x03tag\x18\x01 \x01(\tR\x03tag\x12\x12\n" +
 	"\x04type\x18\x02 \x01(\tR\x04type\x12\x1e\n" +
@@ -11178,7 +11188,7 @@ const file_daemon_started_service_proto_rawDesc = "" +
 	"\x0flast_check_time\x18\x0f \x01(\x03R\rlastCheckTime\x12\x1f\n" +
 	"\vitems_total\x18\x10 \x01(\x05R\n" +
 	"itemsTotal\x12\x1b\n" +
-	"\tpool_size\x18\x11 \x01(\x05R\bpoolSize\"\xed\x01\n" +
+	"\tpool_size\x18\x11 \x01(\x05R\bpoolSize\x12,\n\x12last_switch_reason\x18\x12 \x01(\tR\x10lastSwitchReason\"\xed\x01\n" +
 	"\tGroupItem\x12\x10\n" +
 	"\x03tag\x18\x01 \x01(\tR\x03tag\x12\x12\n" +
 	"\x04type\x18\x02 \x01(\tR\x04type\x12 \n" +

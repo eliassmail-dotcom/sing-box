@@ -26,11 +26,12 @@ import (
 // UDP apart, the run state, the settings and the penalties of its members.
 type statusGroup struct {
 	listedOutbound
-	members     []adapter.Outbound
-	selected    string
-	selectedUDP string
-	pool        []group.PoolSlot
-	lastEnd     time.Time
+	members      []adapter.Outbound
+	selected     string
+	selectedUDP  string
+	pool         []group.PoolSlot
+	lastEnd      time.Time
+	switchReason string
 }
 
 func (g *statusGroup) Type() string { return "urltest" }
@@ -63,6 +64,8 @@ func (g *statusGroup) Pool() []group.PoolSlot            { return g.pool }
 func (g *statusGroup) ToleranceLx() (uint16, bool)       { return 50, true }
 func (g *statusGroup) IntervalLx() time.Duration         { return 3 * time.Minute }
 
+func (g *statusGroup) LastSwitchReasonLx() string { return g.switchReason }
+
 func (g *statusGroup) RunStateLx() (bool, bool, bool, time.Time) {
 	return true, true, true, g.lastEnd
 }
@@ -93,6 +96,7 @@ func newGroupListService(t *testing.T) (*StartedService, *statusGroup) {
 		selectedUDP:    "n14",
 		pool:           []group.PoolSlot{{Slot: 0, Tag: "n12"}, {Slot: 1, Tag: "n03"}, {Slot: 2, Tag: "n07"}},
 		lastEnd:        time.Unix(2000, 0),
+		switchReason:   "selected n12 for the balancer run",
 	}
 	small := &statusGroup{
 		listedOutbound: listedOutbound{tag: "small"},
@@ -149,7 +153,7 @@ func TestGetGroups_leanList_LX(t *testing.T) {
 		t.Fatalf("list fields: %+v", big)
 	}
 	if big.Tolerance != 0 || big.Hold || big.IntervalSeconds != 0 || big.CheckRunning ||
-		big.CheckForced || big.CheckUrgent || big.LastCheckTime != 0 {
+		big.CheckForced || big.CheckUrgent || big.LastCheckTime != 0 || big.LastSwitchReason != "" {
 		t.Fatalf("the list carries no settings or run state: %+v", big)
 	}
 	for _, item := range big.Items {
@@ -202,7 +206,8 @@ func TestGetGroup_fullStatus_LX(t *testing.T) {
 		}
 	}
 	if g.Tolerance != 50 || !g.Hold || g.IntervalSeconds != 180 || !g.CheckRunning ||
-		!g.CheckForced || !g.CheckUrgent || g.LastCheckTime != 2000 {
+		!g.CheckForced || !g.CheckUrgent || g.LastCheckTime != 2000 ||
+		g.LastSwitchReason != "selected n12 for the balancer run" {
 		t.Fatalf("settings and run state: %+v", g)
 	}
 	if g.Mode != "balancer" || g.Selected != "n12" || g.SelectedUdp != "n14" {
