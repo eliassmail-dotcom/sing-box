@@ -344,6 +344,7 @@ The register of what we fix in upstream code; every patch carries the condition 
 - [185 OpenVPN inline material with CR line ends](../TASKS/185-OPENVPN_INLINE_PEM_CR/SPEC.md) — a certificate or key pasted as lines from a Windows file no longer stops the node with «failed to find any PEM data».
 - [186 idle limit for a half-closed TCP connection](../TASKS/186-TCP_HALF_CLOSE_IDLE_TIMEOUT/SPEC.md) — a connection one side of which had finished was held without a limit and piled up goroutines and memory; now 2 minutes without a byte close it.
 - [175 gRPC-lite iOS stream memory](../TASKS/175-GRPC_LITE_IOS_STREAM_MEMORY/SPEC.md) — a process-wide bound on concurrent gRPC-lite request streams on iOS; slots released exactly once; other platforms unchanged.
+- [191 memory of a refused QUIC connection](../TASKS/191-QUIC_REFUSAL_MEMORY/SPEC.md) — a site banned by domain opened over QUIC when the browser repeated the refused attempt; now the repeats are refused until 30 seconds pass without one.
 
 ### [005 UPSTREAM_SYNC](005-UPSTREAM_SYNC/FEATURE.md)
 

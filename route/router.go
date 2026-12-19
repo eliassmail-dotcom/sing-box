@@ -94,6 +94,8 @@ type Router struct {
 	dnsHijackSem *semaphore.Weighted
 	// lx:end dns-hijack-async
 	ruleHits []atomic.Uint64 // lx: SPEC 167 — one match counter per route.rules entry
+	// lx: SPEC 191 — QUIC connections refused by a rule
+	udpRefusalsLx udpRefusalMemoryLx
 }
 
 func NewRouter(ctx context.Context, logFactory log.Factory, options option.RouteOptions, dnsOptions option.DNSOptions) *Router {
