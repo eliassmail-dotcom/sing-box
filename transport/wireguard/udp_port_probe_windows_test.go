@@ -7,7 +7,7 @@ import (
 	"unsafe"
 )
 
-// udpPortHeldWindows reports whether a local UDP listener owns the port by
+// udpPortHeld reports whether a local UDP listener owns the port by
 // reading the system UDP table. The Unix probe connects a UDP socket and
 // reads ECONNREFUSED off the ICMP port-unreachable; on Windows a connected
 // UDP socket never surfaces that error (the read just times out), so the
@@ -15,7 +15,7 @@ import (
 // an option either: the device's bind runs asynchronously after Start and a
 // listen_port bind is not retried, so a probe holding the port at that
 // instant left the device down for good — the old flake of this suite.
-func udpPortHeldWindows(port uint16) bool {
+func udpPortHeld(port uint16) bool {
 	const (
 		afInet           = syscall.AF_INET
 		udpTableOwnerPID = 1  // UDP_TABLE_OWNER_PID

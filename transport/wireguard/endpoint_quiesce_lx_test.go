@@ -11,12 +11,7 @@ package wireguard
 
 import (
 	"context"
-	"errors"
-	"net"
 	"net/netip"
-	"runtime"
-	"strconv"
-	"syscall"
 	"testing"
 	"time"
 
@@ -66,32 +61,6 @@ func newQuiesceTestEndpoint(t *testing.T) (*Endpoint, pause.Manager, uint16) {
 		t.Fatalf("precondition: a started endpoint must hold its listen_port %d", port)
 	}
 	return e, pause.ManagerFromContext(ctx), port
-}
-
-// udpPortHeld reports whether something listens on the UDP port, without
-// binding it: a datagram to a port nobody holds comes back as ICMP port
-// unreachable, which a connected socket reads as ECONNREFUSED; a held port
-// (the device drops the junk byte) stays silent. The probe must not bind the
-// port itself: the device's bind runs asynchronously after Start, a listen_port
-// bind is not retried, and a probe holding the port at that instant left the
-// device down for good ("address already in use", the old flake of this file).
-func udpPortHeld(port uint16) bool {
-	if runtime.GOOS == "windows" {
-		// Unix probes with a connected socket reading ECONNREFUSED off the ICMP
-		// port-unreachable; Windows never surfaces that error (see the .windows file).
-		return udpPortHeldWindows(port)
-	}
-	conn, err := net.Dial("udp4", "127.0.0.1:"+strconv.Itoa(int(port)))
-	if err != nil {
-		return false
-	}
-	defer conn.Close()
-	if _, err = conn.Write([]byte{0}); err != nil {
-		return !errors.Is(err, syscall.ECONNREFUSED)
-	}
-	_ = conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
-	_, err = conn.Read(make([]byte, 1))
-	return !errors.Is(err, syscall.ECONNREFUSED)
 }
 
 // waitUDPPort polls until the port is held (or free) or the window runs out.
