@@ -285,7 +285,11 @@ func (t *Endpoint) startStage(stage adapter.StartStage, scope *adapter.Scope) er
 		if mkdirErr != nil {
 			return E.Cause(mkdirErr, "create state directory")
 		}
-		if !version.IsAppleTV() {
+		// lx:begin tailscale-taildrop
+		// SPEC 181 §5.4: with disable_taildrop the folder is not created.
+		t.taildrop.disabled = t.taildropDisabled
+		if !version.IsAppleTV() && !t.taildropDisabled {
+			// lx:end tailscale-taildrop
 			mkdirErr = filemanager.MkdirAll(t.ctx, t.taildrop.directory, 0o700)
 			if mkdirErr != nil {
 				return E.Cause(mkdirErr, "create taildrop directory")
@@ -465,7 +469,7 @@ func (t *Endpoint) postStart(scope *adapter.Scope) error {
 	if err != nil {
 		return err
 	}
-	scope.Add(t.closeServerLx) // lx: SPEC 178
+	scope.Add(t.closeServerLx) // lx: SPEC 178 close the netstack queue first, was t.server.Close
 	if t.network.InterfaceMonitor() != nil {
 		netMon := t.server.Sys().NetMon.Get()
 		interfaceFinder := t.network.InterfaceFinder()
@@ -998,6 +1002,7 @@ func (t *Endpoint) NewPacketConnectionEx(ctx context.Context, conn N.PacketConn,
 	var metadata adapter.InboundContext
 	metadata.Inbound = t.Tag()
 	metadata.InboundType = t.Type()
+	metadata.InboundUDPTimeout = t.udpTimeout
 	metadata.Source = source
 	originDestination := destination
 	destinationAddress := tsaddr.UnmapVia(destination.Addr)

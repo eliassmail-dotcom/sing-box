@@ -76,8 +76,8 @@ Open an issue and answer these questions in it:
   under DPI, incompatibilities between versions and implementations.
 - **Stand.** Which server we will test against and how we will accept. Are there public
   servers, or are you ready to bring up a test one.
-- **Feedback.** Who will test it and where after release, so the feature is not built for
-  the drawer.
+- **Feedback.** Who will test it and where after release, so the feature does not end up
+  shelved.
 - **Config continuity.** How it is configured in other implementations (mihomo, husi,
   sing-box-extended, the official client) and how a config will migrate.
 
@@ -152,9 +152,9 @@ in the delta: new files → `// lx:` edits → `go.mod`/submodules → tag wirin
 
 - Issues, discussions and replies: Russian or English, whichever suits the author.
 - Code, comments, commits: English, in upstream sing-box style.
-- The fork's specs and documentation: Russian. Features for an outside audience (example:
-  TrustTunnel) are written in English with a Russian `.ru.md` copy next to them; both are
-  edited together.
+- The fork's specs (`SPECS/`) and documentation (`docs-lx/`): English, with a Russian `.ru.md`
+  copy next to each file; both are edited together. Task logs (`HISTORY.md`) and implementation
+  reports (`IMPLEMENTATION_REPORT.md`) are in Russian, one file without a copy.
 - How to write texts: the [L×Box editorial policy](https://github.com/Leadaxe/LxBox/blob/main/docs/EDITORIAL_POLICY.ru.md) (in Russian), shared by the app and the core.
 
 ## 7. What will not happen here

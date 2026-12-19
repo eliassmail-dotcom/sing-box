@@ -28,6 +28,16 @@ func (s *StartedService) GetGroups(ctx context.Context, empty *emptypb.Empty) (*
 	return nil, status.Error(codes.Unimplemented, "GetGroups is not included in this build, rebuild with -tags with_lx_command")
 }
 
+func (s *StartedService) GetGroup(ctx context.Context, request *GetGroupRequest) (*Group, error) {
+	return nil, status.Error(codes.Unimplemented, "GetGroup is not included in this build, rebuild with -tags with_lx_command")
+}
+
+// readGroupListLx is the list of SubscribeGroups. Without with_lx_command there is no
+// GetGroup, so the list stays the full one (SPEC 168 §7).
+func (s *StartedService) readGroupListLx() *Groups {
+	return s.readGroups()
+}
+
 func (s *StartedService) GetOutbounds(ctx context.Context, empty *emptypb.Empty) (*OutboundList, error) {
 	return nil, status.Error(codes.Unimplemented, "GetOutbounds is not included in this build, rebuild with -tags with_lx_command")
 }
@@ -50,14 +60,4 @@ func (s *StartedService) GetRunningConfig(ctx context.Context, empty *emptypb.Em
 
 func (s *StartedService) GetURLViaOutbound(ctx context.Context, request *GetURLViaOutboundRequest) (*GetURLViaOutboundResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "GetURLViaOutbound is not included in this build, rebuild with -tags with_lx_command")
-}
-
-func (s *StartedService) GetGroupSummaries(ctx context.Context, empty *emptypb.Empty) (*Groups, error) {
-	return nil, status.Error(codes.Unimplemented, "GetGroupSummaries requires with_lx_command")
-}
-func (s *StartedService) SubscribeGroupSummaries(empty *emptypb.Empty, server grpc.ServerStreamingServer[Groups]) error {
-	return status.Error(codes.Unimplemented, "SubscribeGroupSummaries requires with_lx_command")
-}
-func (s *StartedService) GetGroup(ctx context.Context, request *GetGroupRequest) (*Group, error) {
-	return nil, status.Error(codes.Unimplemented, "GetGroup requires with_lx_command")
 }

@@ -15,6 +15,7 @@ macOS and Windows, and the setup approaches on Linux.
 - [5. Clients authenticate by certificate, the operator by secret](#5-clients-authenticate-by-certificate-the-operator-by-secret)
 - [6. Logs](#6-logs)
 - [6a. Hooks: the daemon runs the admin's scripts when the core changes state](#6a-hooks-the-daemon-runs-the-admins-scripts-when-the-core-changes-state)
+- [6b. A core that does not close ends the daemon](#6b-a-core-that-does-not-close-ends-the-daemon)
 - [7. macOS — automatic installation](#7-macos--automatic-installation)
   - [7.1. The root-owned copy of the binary](#71-the-root-owned-copy-of-the-binary)
 - [7a. Windows — automatic installation](#7a-windows--automatic-installation)
@@ -92,21 +93,214 @@ no file the dev defaults apply. The file is never created implicitly: it is
 written by `--service=install` on macOS and Windows or by the operator in an
 editor.
 
+The keys are grouped by who uses them ([daemon.json sections](../SPECS/TASKS/180-LXD_DAEMON_JSON_SECTIONS/SPEC.md)):
+
+```json
+{
+  "api": {"listen": "127.0.0.1:9091", "tls": true, "secret": "…"},
+  "daemon": {"log": {"file": "/tmp/lxd.log", "max_size_mb": 1, "max_backups": 1, "max_age_hours": 24}},
+  "core": {"dir": "core", "log": {"max_size_mb": 3, "max_backups": 1, "max_age_hours": 24}},
+  "resources": {"dir": "resources"},
+  "tailscale": {"dir": "tailscale", "taildrop_dir": "/tmp/sing-box-lxd/taildrop", "state_gc": true,
+                "state_retention_days": 7, "taildrop_retention_days": 7},
+  "clients": {"dhcp_lease_files": ["/tmp/dhcp.leases"]},
+  "commands": {"update": "/usr/bin/sing-box lxd update"},
+  "hooks": {"enabled": true}
+}
+```
+
 | Key | Default | Meaning |
 |---|---|---|
-| `listen` | `127.0.0.1:9091` | channel address (both planes); a `"host:port"` string, or `{"address": [...], "port": N}` to bind several addresses — [3.1](#31-listen-one-address-or-several) |
-| `tls` | `false` | mTLS with client enrollment; `false` = plain h2c, loopback/dev only |
-| `secret` | empty | Bearer secret for the operator routes; with `tls: false` it is the only protection (empty = no authentication) |
-| `log_file` | `<parent of state-dir>/lxd.log` | absolute path of the rotated log instead of the default: `/tmp/lxd.log` for tmpfs on a router. On Windows install writes `<ProgramData>\sing-box-lxd\logs\lxd.log` when the key is absent. `/admin/info` advertises the actual path |
-| `log_max_size_mb` | `1` | log rotation: safety size ceiling |
-| `log_max_backups` | `1` | how many rotated generations (`lxd.log.1…N`) to keep |
-| `log_max_age_hours` | `24` | rotation by file age |
+| `api.listen` | `127.0.0.1:9091` | channel address (both planes); a `"host:port"` string, or `{"address": [...], "port": N}` to bind several addresses — [3.1](#31-listen-one-address-or-several) |
+| `api.tls` | `false` | mTLS with client enrollment; `false` = plain h2c, loopback/dev only |
+| `api.secret` | empty | Bearer secret for the operator routes; with `tls: false` it is the only protection (empty = no authentication) |
+| `daemon.log.file` | `<parent of state-dir>/lxd.log` | the daemon's rotated log: `/tmp/lxd.log` for tmpfs on a router; a relative path is taken from the state directory. On Windows install writes `<ProgramData>\sing-box-lxd\logs\lxd.log` when the key is absent. `/admin/info` advertises the actual path |
+| `daemon.log.max_size_mb`, `max_backups`, `max_age_hours` | `1`, `1`, `24` | rotation of the daemon's log: size ceiling, rotated generations (`lxd.log.1…N`), age |
+| `core.dir` | `<state_dir>/core` | the core's working directory: a relative path of the config (`cache.db` of `cache_file`, `log.output`, a local rule set) lands here |
+| `core.log.max_size_mb`, `max_backups`, `max_age_hours` | `3`, `1`, `24` | bounds of the core's own log file, when the config sets `log.output` to a file: the daemon copies it to `.1` and truncates it in place |
+| `resources.dir` | `<state_dir>/resources` | the resource store; `/admin/info.resources_dir` |
+| `tailscale.dir` | `<state_dir>/tailscale` | the zone of Tailscale state directories |
+| `tailscale.taildrop_dir` | `<temp>/sing-box-lxd/taildrop` | received Taildrop files; `<temp>` is `$TMPDIR` or `/tmp`, on Windows the SYSTEM temporary directory. A folder that cannot be used turns Taildrop off on the nodes without their own `taildrop_directory`, with a `WARN`; the daemon starts — [below](#taildrop-who-owns-the-received-files) |
+| `tailscale.taildrop_owner` | `nobody` | who owns the received files under a daemon running as root: `"user"` or `"user:group"`, a name or a number. `root`, uid `0`, group `0` or a name that is not found turns Taildrop off on every node with a `WARN`. No effect on Windows and for a daemon that does not run as root ([Taildrop file owner](../SPECS/TASKS/181-LXD_TAILDROP_FILE_OWNER/SPEC.md)) |
+| `tailscale.state_gc` | `true` | `false` stops the automatic removal of unused state directories; the Taildrop term keeps working |
+| `tailscale.state_retention_days` | `7` | how long, in days of the daemon's own running time, an unused state directory is kept before the daemon removes it. `0` or absent = 7; negative refuses the start. The machine clock plays no part ([Tailscale state cleanup](../SPECS/TASKS/176-LXD_TAILSCALE_STATE_GC/SPEC.md)) |
+| `tailscale.taildrop_retention_days` | `7` | how long, in days of the daemon's running time, a received file stays in a node's inbox under `taildrop_dir`. `0` or absent = 7; negative refuses the start ([Tailscale state cleanup](../SPECS/TASKS/176-LXD_TAILSCALE_STATE_GC/SPEC.md) §6а) |
+| `clients.dhcp_lease_files` | the distro's | lease files for client names; `[]` = none |
 | `commands` | absent | named root commands a client may start by name over `/admin/commands`: `{"update": "/usr/bin/sing-box lxd update"}`. The name is `[a-z0-9][a-z0-9_-]{0,31}`; with a bad name or an empty command the daemon refuses to start; absent = no such routes. Every command runs as the daemon's user (root) with no input from the client — [8.5](#85-maintenance-from-the-launcher-named-commands) |
 | `hooks` | absent | the admin's scripts in `<state_dir>/hooks/` that the daemon runs when the core changes state: `{"enabled": true, "timeout_seconds": 15, "unsafe_skip_owner_check": false}`. Absent or `enabled: false` means no hooks, though the directory and the stubs are still created. With a negative timeout the daemon refuses to start. Details — [6a](#6a-hooks-the-daemon-runs-the-admins-scripts-when-the-core-changes-state) |
+
+A relative directory is taken from the state directory. The daemon creates
+missing directories with `0700` and writes its files with `0600`. A directory
+that is the state directory or contains it, lies in `<state_dir>/hooks`, or
+equals or nests another of `core.dir`, `resources.dir`, `tailscale.dir` refuses
+the start with the key and the path in the message. A folder another user can
+write does not refuse the start: the function that needs it is off
+([below](#folders-another-user-can-write)); `taildrop_dir` turns Taildrop off
+([below](#taildrop-who-owns-the-received-files)). `/admin/info` gives `core_dir`, `resources_dir`,
+`tailscale_dir` and `taildrop_dir`, absolute.
+
+**The old flat form** (`listen`, `log_file`, `tailscale_state_retention_days`, …)
+is still read. The daemon converts it in memory and, once its core has first
+started, writes the file in sections with the previous one in
+`daemon.json.bak` (`INFO lxd: daemon.json converted to sections …`). A key set
+both ways takes the section's value, with a `WARN` for the old one. A
+relative `log_file` used to be taken from the start directory and is written
+absolute. After the conversion an older binary no longer reads the file:
+going back by hand means restoring `daemon.json.bak`.
 
 The rotation defaults keep ≈ a day of history. 0 or an absent key means the
 default; there is deliberately no "unlimited" value. Any setting changes with a
 file edit and a service restart, never a reinstall.
+
+Under the daemon a Tailscale endpoint keeps its state in
+`<tailscale_dir>/<name>`, and the daemon sets the paths itself: a client need
+not write `state_directory` or `taildrop_directory`. With no `state_directory`
+the node gets `<tailscale_dir>/<tag>-<hash>`; with no `taildrop_directory`,
+`<taildrop_dir>/<tag>-<hash>`. A path the config sets is kept as set; one
+outside the zone is logged once per apply
+(`WARN lxd: tailscale "<tag>": state_directory … is outside …; kept as set`)
+and the collection does not see it. Two endpoints with one state or Taildrop
+folder are rejected (`422`). The daemon changes only the copy the core gets:
+`active_sha256`, last-good and `GET /admin/config` stay the text the client
+sent. Directories no node uses are removed after
+`tailscale.state_retention_days`, together with the node's Taildrop folder
+([Tailscale state cleanup](../SPECS/TASKS/176-LXD_TAILSCALE_STATE_GC/SPEC.md)).
+
+#### Taildrop: who owns the received files
+
+A peer of the tailnet chooses the bytes and the name of a file it sends. Under
+a daemon running as root such a file would belong to root, and root's files
+pass every check of the form "owned by root", the hooks' gate among them. So
+on Linux, OpenWrt and macOS a received file belongs to
+`tailscale.taildrop_owner` (`nobody` by default), mode `0600`, and the
+Taildrop folders belong to root, group the owner's group, mode `0750`:
+
+| Object | Owner | Mode |
+|---|---|---|
+| `<temp>/sing-box-lxd`, `taildrop_dir`, a node's folder `<taildrop_dir>/<tag>-<hash>` | `root:<group of taildrop_owner>` | `0750` |
+| a received file, a partial one (`*.partial`) | `taildrop_owner` | `0600` |
+
+Only root writes a Taildrop folder. The owner lists it and reads the files,
+but cannot delete or rename them by hand: the launcher deletes them through
+the daemon, and the rest go after `tailscale.taildrop_retention_days`. Several
+services often run as `nobody` on one system; each of them can read and change
+the received files, none can add, replace or run one as root. For isolation
+set a user of its own in `taildrop_owner`.
+
+A Taildrop folder — `taildrop_dir` or a connection's `taildrop_directory` — is
+used only when every directory from `/` down to it belongs to root and is
+writable only by root (a sticky `/tmp` above it is fine), with links followed
+only when root owns them, and when an existing folder is root's with the
+owner's group and no write for group and others. A missing folder is created
+in that shape. So `/etc` and `/root` are refused, and so is a folder in a
+user's home: files reach a user through the launcher. A folder that fails is
+not replaced by another one: the node gets `disable_taildrop` in the copy of
+the config the core gets, receives and sends nothing, and the daemon writes
+what to fix:
+
+```
+WARN lxd: tailscale "<tag>": taildrop_directory /etc: group root, mode 0755; an existing Taildrop folder must have the group of taildrop_owner (nogroup) and no write for group and others. Taildrop is off on this node (no receiving, no sending). Run chgrp nogroup /etc and chmod 0750 /etc only if the folder is made for Taildrop; otherwise set another taildrop_directory
+```
+
+| `taildrop_directory` (owner `nobody`, group `nogroup`) | Result |
+|---|---|
+| `/srv/inbox`, `/srv` root's `0755`, `inbox` missing | created `root:nogroup 0750`; works |
+| `/srv/inbox` made as `root:root 0755` | Taildrop off on the node, `WARN` with `chgrp`/`chmod` |
+| `/tmp/inbox`, created first by another user | Taildrop off on the node, `WARN` |
+| `/home/alice/Downloads/inbox` | `/home/alice` is not root's: Taildrop off on the node |
+| the node's state directory, `<state_dir>`, `core.dir`, `resources.dir`, `tailscale.dir`, `<state_dir>/hooks`, the folder of `sing-box`, or a folder that contains one of them | `422` |
+| inside `<state_dir>/hooks`, `resources.dir`, `core.dir`, or inside `tailscale.dir` other than inside its own node's state directory | `422` |
+
+`taildrop_dir` follows the same rules, checked at start. When it cannot be
+used — including when it is or contains one of the daemon's directories —
+Taildrop is off on the nodes without their own `taildrop_directory`, and the
+daemon, the VPN and the other nodes work. If another user created
+`/tmp/sing-box-lxd` before the daemon, the daemon moves that entry aside once to
+`/tmp/sing-box-lxd.foreign-<time>` (nothing is deleted or entered) and creates
+its own; if it is taken again, Taildrop is off with the uid in the `WARN`.
+Taildrop comes back on the next start (`taildrop_dir`) or the next apply (a
+connection's folder) once the folder is fixed. A node the user set
+`disable_taildrop` on gets no check and no `WARN`, and the core does not touch
+its folder: files received earlier stay on disk and are not listed until
+Taildrop is on again.
+
+On every start the daemon gives its own folders their group and mode and the
+files in the nodes' folders their owner (`INFO lxd: Taildrop: 3 received files
+in <path> given to nobody`); a connection's explicit folder is never walked.
+A changed `taildrop_owner` takes effect on the next start. On a USB disk
+without owners (`vfat`, `exfat`, `ntfs`) no folder passes: Taildrop is off with
+a `WARN`. Outside the daemon (L×Box, the CLI) files keep the upstream owner and
+mode.
+
+#### Folders another user can write
+
+The daemon runs as root, and the owner of a folder can replace any file in it
+with a link, even between the daemon's check and its write. So a function of
+the daemon works in a folder only when the folder is **trusted**: every
+directory from `/` down to it is a real directory, belongs to root or to the
+user the daemon runs as, and is not writable by its group or others. A link on
+the way is followed only when root or the daemon's user owns it (macOS `/var`
+→ `/private/var` passes, another user's link in `/tmp` does not). A sticky
+directory such as `/tmp` may lie above the folder, never be the folder. A log
+file may lie right in a sticky folder (`/tmp/sing-box.log` on a router); the
+file itself must then be a regular file of root or the daemon's user with one
+link, and a missing one is created by the daemon, `0600`. On Windows the
+daemon checks only that no folder on the way is a symbolic link or a junction.
+
+A folder that fails turns its function off, nothing else:
+
+| Folder | What is off |
+|---|---|
+| `core.dir` | the core does not start: `POST /admin/apply`, `/admin/start`, `/admin/rollback` answer `503`, the boot records the reason in `/admin/status`; the daemon and the control channel work. The next apply or start after the fix starts the core, no restart |
+| `resources.dir` | every `/admin/resources` route answers `503`; the core still loads the rule sets already in the folder |
+| `tailscale.dir` | unused Tailscale state is not removed, `DELETE /admin/tailscale-state` answers `503`; the nodes work |
+| `log.output` of the config | the core's log goes to the daemon's log; the text the client sent does not change |
+| `daemon.log.file` | the daemon writes no log file: `logread` on OpenWrt, the journal under systemd, `log_path` is `""`. On macOS and Windows the daemon writes the default log file instead |
+
+The daemon writes one `WARN` when a function turns off, with the path, its
+owner and mode, and what to do:
+
+```
+WARN lxd: core.dir /srv/core: /srv belongs to uid 1000 (alice), mode 0755; the core does not start. Give /srv to root (chown root /srv) or set another core.dir
+```
+
+`GET /admin/info` lists what is off now in `path_problems`
+(`[{"key", "path", "problem", "off"}]`, `[]` when nothing is), and a `503`
+carries the same text. The checks run again before every start of the core,
+every request of these routes and every rotation, so a fixed folder works
+without a restart. A folder that turns bad while the daemon writes its log
+there: the daemon keeps writing into the file it holds and stops rotating it.
+Taildrop turned off at the start by its folder or by `tailscale.taildrop_owner`
+is listed there too (keys `tailscale.taildrop_dir`, `tailscale.taildrop_owner`);
+these two are read only at the start, so fix them and restart the service.
+
+The service defaults pass: OpenWrt `/etc/sing-box-lxd`, systemd
+`/var/lib/sing-box-lxd`, macOS `/Library/Application Support/sing-box-lxd`,
+Windows `<ProgramData>\sing-box-lxd`, a user's own home for a user service.
+They fail for `sudo sing-box lxd` started from another user's folder, a start
+directory with mode `0775` (umask `002`) and a USB disk mounted writable for
+everyone (`umask=000`; there `chmod` does nothing, change the mount options).
+The state directory (`--state-dir`) follows the same rule, but there the
+daemon does not start at all, as it keeps `daemon.json` and the keys there:
+
+```
+ERROR lxd: state directory /home/alice/lxd-state: /home/alice belongs to uid 1000 (alice), mode 0755. Give /home/alice to root (chown root /home/alice) or start with another --state-dir; checking again every minute, exiting after an hour
+```
+
+Started from a terminal, the daemon exits with this text at once. Under a
+service manager (procd, systemd, launchd, the Windows service) it does not
+exit: it checks again every minute and starts by itself once the folder is
+fixed, and exits after an hour. The same waiting applies to the other start
+errors a restart cannot fix: a `daemon.json` that cannot be read, overlapping
+folders, a launchd copy not owned by root. A control address that does not
+exist yet at boot (`api.listen` on an interface that comes up later), or a
+port still held, is tried every 2 s, with one `WARN`, up to an hour. A stop of
+the service ends either waiting at once
+([Folders another user can write](../SPECS/TASKS/183-LXD_FOREIGN_DIRS/SPEC.md)).
+
+A daemon that does not run as root checks its Taildrop folders by the same
+rule, the whole chain above included; a folder that fails turns Taildrop off
+on its node with a `WARN`.
 
 ### 3.1. listen: one address or several
 
@@ -145,7 +339,7 @@ Rules for the address list:
 
 | Key | Meaning |
 |---|---|
-| `--state-dir <dir>` | the daemon's home: daemon.json, last-good, run-state, client registry, keys (default `lxd-state`) |
+| `--state-dir <dir>` | the daemon's home: daemon.json, last-good, run-state, client registry, keys (default `lxd-state`); the daemon works from `core.dir` inside it on every system, so a relative path of the config (`cache.db`) lands there |
 | `-c <file>` | seed config (exactly one file; `-C` directories are not supported) |
 | `--config-force <file>` | always boot from this file, overriding last-good |
 | `--run` | bring the core up regardless of the recorded run state |
@@ -192,7 +386,7 @@ uname → GOARCH table and does not ask the user which init runs the host.
 Works on macOS, Linux and Windows.
 
 **Windows.** The service's log is `<ProgramData>\sing-box-lxd\logs\lxd.log`: install
-writes that `log_file` into daemon.json. The file sits beside the launcher's `classic.log`.
+writes that `daemon.log.file` into daemon.json. The file sits beside the launcher's `classic.log`.
 A live file cannot be renamed on Windows (Go opens files without `FILE_SHARE_DELETE`), and
 a writer holding it would stay on the old file. So the daemon keeps one handle for its
 whole life. The process's standard output and error handles point at it, and runtime
@@ -223,7 +417,7 @@ keeps pointing at the ISP. Switching DNS inside the core is rejected
 restore them in, and a failed restore leaves the host without DNS. So the
 policy lives with the admin, in four scripts. The daemon only calls them at
 the right moment and passes the facts about the core
-([SPEC 135](../SPECS/TASKS/135-LXD_HOOKS/SPEC.md)).
+([lxd hooks](../SPECS/TASKS/135-LXD_HOOKS/SPEC.md)).
 
 **Files.** At every start the daemon creates `<state_dir>/hooks/` (root-owned,
 `0755`) and puts a stub for every missing script:
@@ -371,6 +565,64 @@ DNS=$(printf '%s' "$LXD_TUN_ADDRESS" | cut -d, -f1 | cut -d/ -f1)
 (`ok` / `failed` / `timeout` / `skipped` / `never`, `reason`, `exit_code`,
 `finished_at`, `detail`), so a client can show a label next to the core state.
 
+## 6b. A core that does not close ends the daemon
+
+The daemon closes a core on every apply, stop, rollback, start and service
+stop. A close that does not return would hold every later request and keep
+the tunnel down until somebody restarts the service. So the daemon bounds it
+([core close deadline](../SPECS/TASKS/182-LXD_CORE_CLOSE_DEADLINE/SPEC.md)).
+
+When a close of the core has not returned, the daemon waits until the close
+watchdog has written what has not closed and a goroutine dump (about 20 s
+after the close began), at the latest 30 s, and then:
+
+1. writes one line to its own log, past the `log` section of the config, so
+   it is there even with `"disabled": true`:
+
+   ```
+   lxd: the core did not close within 21s (apply), exiting; the service restarts lxd
+   ```
+
+   The duration is the real wait; the operation is one of `apply` (a reload
+   by SIGHUP included), `stop`, `rollback`, `start`, `shutdown`, `boot`;
+2. leaves `core_close_timeout.json` in the state directory;
+3. exits with code 1, at the latest a second after the first two steps
+   began, whether they finished or not. The request that waited gets no
+   answer: the connection breaks.
+
+The init system starts the daemon again (procd after 5 s, systemd after 2 s,
+launchd within 10 s, the Windows service after 5 s; run by hand, nobody
+does). The boot runs as after any crash: the recovery `post_stop` hook,
+then the last good config. After an interrupted apply the new config is not
+applied and `interrupted_apply` is `true` until the next successful apply;
+after a stop the core stays stopped.
+
+If the core that did not close had failed to start, and the boot would
+start the same config with the same version of the daemon, the daemon does
+not start it by itself: it would fail and hang the same way, and the daemon
+would restart in a loop. The status is then `fatal`, `last_error` gives the
+reason, and an apply of a config or `POST /admin/start` is accepted. Another
+version of the daemon (after `lxd update`) tries the config again.
+
+`GET /admin/status` carries the reason from the restart until the next
+successful apply, start or rollback, which also remove the record:
+
+```json
+"core_close_timeout": {"operation": "apply", "at": "2026-12-10T12:28:31Z", "waited_seconds": 21}
+```
+
+A cause that repeats on every apply costs up to a minute without the tunnel
+on each apply, and the new config is never applied. On OpenWrt the service
+templates restart the daemon after such an exit (`procd_set_param respawn 600
+5 10`, see [8.3](#83-openwrt--procd-routers)): only ten exits in a row within
+10 minutes of the start stop the service, systemd likewise
+(`StartLimitIntervalSec=600`, `StartLimitBurst=10`). A start error that
+persists, or a control address that does not exist yet, keeps the daemon
+waiting up to an hour instead of exiting, so it does not use up the tries
+([Folders another user can write](../SPECS/TASKS/183-LXD_FOREIGN_DIRS/SPEC.md) §4.9–§4.11).
+A router installed before keeps its old line; `lxd update` does not rewrite
+the service file, so rerun the installer or edit the line by hand.
+
 ## 7. macOS — automatic installation
 
 macOS and Windows ([7a](#7a-windows--automatic-installation)) have a full `--service`; this
@@ -398,7 +650,9 @@ Install does everything itself, in five steps:
 3. writes daemon.json: an existing address is kept so that a reinstall never
    moves the channel out from under enrolled clients; otherwise it takes the
    first free loopback port from 19091 up. `tls` is always on; the secret is
-   kept or generated;
+   kept or generated. When the file names no `update` command yet, install adds
+   `"commands": {"update": "<the service's binary> lxd update"}`, so the
+   launcher's Update button works ([8.6](#86-updating-sing-box-lxd-update));
 4. writes the plist (`com.leadaxe.sing-box-lxd`) and bootstraps the service.
    After a bootout it waits for the old job to disappear (up to 10 s,
    `waiting for the old service to unload (Ns)`) and retries a bootstrap that
@@ -494,8 +748,9 @@ and sidecar, with no plist and no launchd. It serves a launcher that runs the co
 root by itself (classic TUN mode). Repeating it with the same binary changes
 nothing (`lxd: already up to date <sha256>`); a later `--service=install` binds this copy
 to the plist without copying again. To update the core, run `--service=copy` again
-(and `--service=install`, if the service exists) from the new binary: the core does not
-watch for updates.
+(and `--service=install`, if the service exists) from the new binary; an installed
+service can also update its own copy with `lxd update`
+([8.6](#86-updating-sing-box-lxd-update)). The core does not watch for updates.
 
 **Status** needs no root and changes nothing:
 
@@ -629,7 +884,7 @@ What `--service=install` does, in order:
    link would change someone else's object. Install never deletes them itself.
 3. **daemon.json**, as on macOS: an existing address is kept, otherwise the first free
    loopback port from 19091; `tls: true`; the secret is kept or generated. If the file has
-   no `log_file`, install writes `<ProgramData>\sing-box-lxd\logs\lxd.log`.
+   no `daemon.log.file`, install writes `<ProgramData>\sing-box-lxd\logs\lxd.log`.
 4. A running service is stopped, waiting up to 30 s for `STOPPED`
    (`lxd: stopping service sing-box-lxd (Ns)`); if it does not stop, install fails and
    nothing is changed.
@@ -714,7 +969,7 @@ by the SCM; the daemon does not use the Event Log. An error before the log is op
 unreadable daemon.json) is visible only as exit code 1 there.
 
 **Under the SCM** the daemon reports `START_PENDING`, reads daemon.json, takes the log over,
-runs the self-check and changes its working directory to the state directory, so relative
+runs the self-check and changes its working directory to `core.dir`, so relative
 config paths such as `cache.db` resolve there, not in `System32`. It then reports `RUNNING`
 right away: the control channel comes up first anyway, and the core's bootstrap may take
 longer than the SCM start timeout. A stop or shutdown cancels the daemon and waits for it for 10 s;
@@ -870,9 +1125,11 @@ The sections below are what that recipe prints, if you prefer to do it by hand.
 mkdir -p /var/lib/sing-box-lxd/state        # OpenWrt: /etc/sing-box-lxd/state — see 8.3
 cat > /var/lib/sing-box-lxd/state/daemon.json <<EOF
 {
-  "listen": "127.0.0.1:19091",
-  "tls": true,
-  "secret": "$(head -c 32 /dev/urandom | xxd -p -c 64)"
+  "api": {
+    "listen": "127.0.0.1:19091",
+    "tls": true,
+    "secret": "$(head -c 32 /dev/urandom | xxd -p -c 64)"
+  }
 }
 EOF
 chmod 700 /var/lib/sing-box-lxd /var/lib/sing-box-lxd/state
@@ -902,6 +1159,8 @@ Operator commands (`client add`) still run only on the host itself.
 Description=sing-box-lx daemon
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=10
 
 [Service]
 ExecStart=/usr/local/bin/sing-box lxd --state-dir /var/lib/sing-box-lxd/state
@@ -957,7 +1216,8 @@ USE_PROCD=1
 start_service() {
     procd_open_instance
     procd_set_param command /root/sing-box lxd --state-dir /etc/sing-box-lxd/state
-    procd_set_param respawn
+    # an exit within 600 s of the start counts; 10 such exits in a row stop the service (SPEC 183 §4.11); errors that persist wait inside the daemon
+    procd_set_param respawn 600 5 10
     procd_set_param limits nofile="1000000 1000000"
     procd_set_param stdout 1
     procd_set_param stderr 1
@@ -1007,6 +1267,9 @@ the operator wrote on the host, as with `sudoers`. `daemon.json`:
   "restart": "/etc/init.d/sing-box-lxd restart"
 }
 ```
+
+On macOS the installer writes the `update` entry itself
+([8.6](#86-updating-sing-box-lxd-update)).
 
 A client sees the list with the command text and the last outcome
 (`GET /admin/commands`) and starts a command by name
@@ -1135,11 +1398,36 @@ Downloads honour `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY`. Where GitHub is
 unreachable, the command can go through the core's own inbound:
 `"update": "HTTPS_PROXY=socks5://127.0.0.1:2080 /usr/bin/sing-box lxd update"`.
 TLS roots come from the system: on OpenWrt that is `ca-bundle`, which the
-installer requires. `lxd update` exists on Linux only; macOS and Windows have
-their own installation paths ([7](#7-macos--automatic-installation),
-[7a](#7a-windows--automatic-installation)). The OpenWrt installer writes
-`"commands": {"update": "/usr/bin/sing-box lxd update"}` into `daemon.json`,
-so the launcher's Update button runs this command.
+installer requires. `lxd update` works on Linux and macOS; Windows has its own
+installation path ([7a](#7a-windows--automatic-installation)). The OpenWrt
+installer writes `"commands": {"update": "/usr/bin/sing-box lxd update"}` into
+`daemon.json`, so the launcher's Update button runs this command.
+
+**macOS.** The steps are the same, with launchd as the init:
+
+- The service runs a copy of the binary it was installed from
+  ([7.1](#71-the-root-owned-copy-of-the-binary)), and `lxd update` replaces the
+  file it is started from. So it first checks that the launchd job is loaded
+  and that its plist runs this very file; otherwise it stops with exit 1 and
+  prints the command to run, having downloaded nothing. Start it from the
+  service's binary: `sudo /Library/PrivilegedHelperTools/sing-box-lxd lxd update`.
+- As root it updates the system service (`system/com.leadaxe.sing-box-lxd`);
+  without root, the caller's own LaunchAgent (`gui/<uid>/…`).
+- After the swap the copy's sidecar (`sing-box-lxd.install.json`) is rewritten
+  to describe the new file, so `--service=status` still recognises the copy; a
+  rollback puts the previous sidecar back.
+- The restart is `launchctl kickstart -k`; "running" is `state = running` in
+  `launchctl print`. Steps 7–8 and the rollback are as on Linux.
+- There is no low-space mode: without room for a second copy beside the binary
+  the update stops with exit 1.
+- `--service=install` and `--service=install-user` write
+  `"commands": {"update": "<the service's binary> lxd update"}` into
+  `daemon.json` when it has no `update` command yet. A service installed by an
+  earlier release gets the entry on its next `--service=install`.
+- After an update, `--service=status` run from an older binary (the launcher's
+  own copy of the core) reports a mismatch: the installed copy is newer than
+  the caller. Reinstalling the service from that older binary brings the old
+  version back.
 
 ## 9. Pairing a client (the same on every OS)
 
@@ -1279,10 +1567,11 @@ Error map:
 | `POST /admin/rollback` | roll back to last-good (404 — nothing recorded) |
 | `POST /admin/start` · `POST /admin/stop` | core lifecycle apart from the config (stop is remembered) |
 | `GET /admin/config` | the active config |
-| `GET /admin/status` | `idle\|started\|fatal`, active/last-good sha, `last_error`, `interrupted_apply`, `hooks` (`enabled` and the last outcome per event: `state` `ok\|failed\|timeout\|skipped\|never`, `reason`, `exit_code`, `finished_at`, `detail`; hooks are described in [6a](#6a-hooks-the-daemon-runs-the-admins-scripts-when-the-core-changes-state)) |
-| `GET /admin/info` | identity card: version, state_dir, listen, tls, fingerprint, pid, uptime, log_path, `executable` and `executable_sha256` — the running binary. Compare cores by hash, not by path; the hash is computed once at start and reads `""` for the first moments. The platform card: `goos`, `goarch`; `platform` — the release asset for this binary's platform, that is, what to download for this machine (`linux-armv7`, `linux-mipsle-softfloat`); `init_system` — what runs the host: `procd` / `systemd` / `openrc` / `launchd` / `scm`, `""` when none is recognised; `service` — `true` when this process runs under it as a service; `packed` — `true` when the running binary is a UPX-packed copy: download the `<platform>.upx.tar.gz` asset for it, as `lxd update` does |
+| `GET /admin/status` | `idle\|started\|fatal`, active/last-good sha, `last_error`, `interrupted_apply`, `hooks` (`enabled` and the last outcome per event: `state` `ok\|failed\|timeout\|skipped\|never`, `reason`, `exit_code`, `finished_at`, `detail`; hooks are described in [6a](#6a-hooks-the-daemon-runs-the-admins-scripts-when-the-core-changes-state)); `core_close_timeout` (`operation`, `at`, `waited_seconds`) when the previous process ended because the core did not close, see [6b](#6b-a-core-that-does-not-close-ends-the-daemon); `interrupted_apply` stays `true` until the next successful apply |
+| `GET /admin/info` | identity card: version, state_dir, listen, tls, fingerprint, pid, uptime, log_path, `executable` and `executable_sha256` — the running binary. Compare cores by hash, not by path; the hash is computed once at start and reads `""` for the first moments. The platform card: `goos`, `goarch`; `platform` — the release asset for this binary's platform, that is, what to download for this machine (`linux-armv7`, `linux-mipsle-softfloat`); `init_system` — what runs the host: `procd` / `systemd` / `openrc` / `launchd` / `scm`, `""` when none is recognised; `service` — `true` when this process runs under it as a service; `packed` — `true` when the running binary is a UPX-packed copy: download the `<platform>.upx.tar.gz` asset for it, as `lxd update` does; `path_problems` — the functions off for a folder another user can write ([3](#folders-another-user-can-write)) |
 | `POST /admin/enroll` | client registration with a one-time code |
-| `GET /admin/resources` · `PUT`/`GET`/`DELETE /admin/resources/{name}` | the files a config refers to (`.srs`, geo bases): list with sha256, upload, fetch, remove. While the active or last-good config references the name, `DELETE` answers 409. `PUT` then replaces only a rule-set (`.srs`/`.json`) the core can load: 422 if it cannot or the running core refuses it; 409 for any other file. The previous copy is kept until a core has reloaded or started with the new one (`"replace": "confirmed"` / `"pending"` in the answer) and comes back if a start fails |
+| `GET /admin/resources` · `PUT`/`GET`/`DELETE /admin/resources/{name}` | the files a config refers to (`.srs`, geo bases): list with sha256, upload, fetch, remove. While the active or last-good config references the name, `DELETE` answers 409. `PUT` then replaces only a rule-set (`.srs`/`.json`) the core can load: 422 if it cannot or the running core refuses it; 409 for any other file. The previous copy is kept until a core has reloaded or started with the new one (`"replace": "confirmed"` / `"pending"` in the answer) and comes back if a start fails. A rule-set that no rule of the running config uses is replaced at once with `pending`: the running core does not watch its file, and the next start confirms it |
+| `GET /admin/tailscale-state` · `DELETE /admin/tailscale-state/{name}` · `DELETE /admin/tailscale-state?tag=<tag>` · `POST /admin/tailscale-state/touch` | Tailscale state directories under `<state_dir>/tailscale`. `GET` lists them with `retention_seconds` and, per directory, `in_use`, `used_by` (tags of the active and last-good config), `tags` (tags the daemon saw it under) and `expires_in_seconds` (daemon running time left before collection). Received Taildrop files left in a node's inbox are removed after `taildrop_retention_days`, through the core while it runs the node; the client downloads them through the core's Taildrop API. `DELETE` removes one directory at once, by name or by a node's tag: the daemon finds the directory from its own records, else by the name it computes from the tag. `touch` with `{"tags": [...]}` restarts the term of the directories of nodes the client keeps disabled; answers `touched` (tag → name) and `missing`. A directory in use by the active or last-good config answers 409; the name is one path segment, symlinks are refused. [Tailscale state cleanup](../SPECS/TASKS/176-LXD_TAILSCALE_STATE_GC/SPEC.md) |
 | `GET /admin/memory` | process memory: heap/stack/sys, goroutines, GC, and two RSS numbers — `rss_current_bytes` and `rss_peak_bytes` (raw bytes). The peak never decreases, so it is reported apart from the current size |
 | `GET /admin/stats` | the core's uptime, `uplink_total`/`downlink_total`, active connections; all `null` when no core is up, status still 200 |
 | `GET /admin/logs?tail=N` | tail of `lxd.log` — the daemon's own log. The gRPC log stream does not carry it: that one carries the core's |

@@ -1,8 +1,6 @@
 # FEATURE 018 — TRUSTTUNNEL — клиент протокола TrustTunnel (AdGuard)
 
 > 🌐 English version: **[FEATURE.md](FEATURE.md)**.
->
-> **Язык.** Фича пришла снаружи (PR [#45](https://github.com/Leadaxe/sing-box-lx/pull/45), обсуждение в [#46](https://github.com/Leadaxe/sing-box-lx/issues/46)), поэтому основной язык её документов — английский. Русская копия (`*.ru.md`) лежит рядом с каждым файлом, чтобы фичу было проще сопровождать.
 
 | Поле | Значение |
 |------|----------|
@@ -186,7 +184,7 @@ CONNECT _udp2 ─► кадры: длина | src | dst | имя приложе�
   UDP-адресатов вне туннеля.
 - **HTTP/3 — только со стандартным TLS.** uTLS-отпечаток с `quic: true` —
   ошибка старта: QUIC-рукопожатие строится на STD-конфиге.
-- **Простой не будит радио** ([ENERGY](../008-ENERGY/FEATURE.md)). Нет HTTP/2 PING,
+- **Простой не будит радио** ([ENERGY](../008-ENERGY/FEATURE.ru.md)). Нет HTTP/2 PING,
   нет QUIC keepalive, нет таймеров, пока узел простаивает, при любом конфиге. После
   `idle_timeout` сессия закрывается локально без единого пакета. `health_check` по
   умолчанию выключен; включённый шлётся по событиям (dial после молчания, смена сети,
@@ -250,6 +248,7 @@ CONNECT _udp2 ─► кадры: длина | src | dst | имя приложе�
 |--------|-----|--------|
 | [133](../../TASKS/133-TRUSTTUNNEL_OUTBOUND/SPEC.ru.md) | Outbound `trusttunnel`: TCP + UDP поверх HTTP/2 и HTTP/3; пакет-ядро протокола (клиентская половина) | I — lx.21, проверено вживую 2026-10-29 |
 | [134](../../TASKS/134-TRUSTTUNNEL_INBOUND/SPEC.ru.md) | Inbound `trusttunnel` на серверной половине пакета-ядра: Basic auth, TCP-`CONNECT`, потоки `_udp2` в роутер, `_check`; HTTP/2 + HTTP/3 | I — lx.21, проверено вживую 2026-10-29 |
+| [152](../../TASKS/152-TUNNEL_SESSION_INTERNAL_UNDERLAY/SPEC.ru.md) | Подложка сессии дайлится как внутреннее соединение (`dialer.NewSessionDialerLx`, контракт апстримного `ContextForMultiplexSession`): селектор в `detour` рвёт её при каждой смене узла, с `interrupt_exist_connections` или без; общее с masque, hysteria2, tuic | I — 2026-11-03, только юниты |
 
 ## Особенности сопровождения
 

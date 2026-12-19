@@ -30,6 +30,7 @@
 - [13. The `lx` root block](#13-the-lx-root-block)
 - [14. Tailscale: turning Taildrop off](#14-tailscale-turning-taildrop-off)
 - [15. `impair` outbound — a degraded link for testing](#15-impair-outbound--a-degraded-link-for-testing)
+- [16. Linux: `auto_redirect` and `rp_filter`](#16-linux-auto_redirect-and-rp_filter)
 
 ---
 
@@ -48,6 +49,7 @@
 | **DNS server group** | — (always built) | `dns.servers[].type: "group"` | desktop + mobile |
 | **VLESS `encryption`** | — (always built) | `encryption` on a `vless` outbound | desktop + mobile |
 | **`lxd` daemon** | `with_lxd` | not a config key — the `sing-box lxd` subcommand + `<state-dir>/daemon.json`; see [lxd-daemon.md](lxd-daemon.md) | desktop / server (not Win7, not AAR) |
+| **`urltest` load balancer**: `balancer`, `failover`, `tolerance: false` | — (always built) | `mode`, `tolerance` and `balancer` on `urltest`: a pool with stickiness and self-heal, a reserve in list order, or holding a node until it fails — [§3](#3-urltest-node-selection-modes) | desktop + mobile |
 | **`chain` outbound** | `with_lx_chain` | `outbounds[].type: "chain"` — a multi-hop path of groups and nodes | desktop + mobile |
 | **`impair` outbound** | `with_lx_impair` | `outbounds[].type: "impair"` — a link degraded on purpose for testing, [§15](#15-impair-outbound--a-degraded-link-for-testing) | desktop + mobile |
 
@@ -180,23 +182,26 @@ how AmneziaWG works is in [amneziawg-explained.md](amneziawg-explained.md).
 
 ## 3. urltest node selection modes
 
-Upstream `urltest` always selects the lowest-delay node. The fork adds two more modes:
+Upstream `urltest` always selects the lowest-delay node. The fork adds a way to hold one node, a
+pool and a reserve in list order:
 
 | `mode` | Selection | Switches | Checked each `interval` |
 |---|---|---|---|
-| `least_test` (default) | the fastest node | when another one is faster by `tolerance` or a connection through the current one fails to open | every node |
-| `round_robin` | a pool of live nodes | connections are spread over the pool | only the pool |
-| `failover` | the fastest node at selection time | only when the current one fails or gets twice as slow as the others | only the current node |
+| `fastest` (default) | the fastest node | when another one is faster by `tolerance` or a connection through the current one fails to open | every node |
+| `fastest` with `tolerance: false` | the fastest node at selection time | only when the current one fails | only the current node |
+| `balancer` | a pool of live nodes | connections are spread over the pool | only the pool |
+| `failover` | the first live node in the `outbounds` order | down the list when the current one fails, back up when a node above it answers twice, 2 s apart | the current node and every node above it |
 
-`round_robin` keeps a site on its node (stickiness) and recovers from the connections
+`balancer` keeps a site on its node (stickiness) and recovers from the connections
 themselves: a connection that does not open through a dead node opens through the next one, and
 the node is replaced with a live one at once. The `url`, `interval`, `idle_timeout` and
 `interrupt_exist_connections` fields work as upstream; no build tag is needed.
 
 | Key | Default | What it sets |
 |-----|---------|--------------|
-| `mode` | `least_test` | `least_test`, `round_robin` or `failover` |
-| `balancer.pool` | `3` | how many nodes the `round_robin` pool holds |
+| `mode` | `fastest` | `fastest`, `balancer` or `failover`; the former names `least_test` and `round_robin` are accepted with a startup warning |
+| `tolerance` | `50` | in `fastest`: the switch threshold in ms, or `false` to hold the node until it fails; `true` is a startup error; not used outside `fastest` (a startup warning) |
+| `balancer.pool` | `3` | how many nodes the `balancer` pool holds; the `balancer` block is valid only with `mode: balancer` |
 | `balancer.pool_tolerance` | `0` | `0` — a pool of live nodes without comparing delays; `> 0` — the fastest ones, replaced when another wins by more than this many ms |
 | `balancer.sticky_hash` | `["process","domain"]` | what the flow-to-node binding key is built from: `process`, `domain`, `source_ip`, `dest_ip`, `dest_port`; `["none"]` turns it off |
 
@@ -205,13 +210,45 @@ the node is replaced with a live one at once. The `url`, `interval`, `idle_timeo
   "type": "urltest", "tag": "auto",
   "outbounds": ["proxy-a", "proxy-b", "proxy-c", "proxy-d", "proxy-e"],
   "interval": "15m",
-  "mode": "round_robin",
+  "mode": "balancer",
   "balancer": { "pool": 3, "pool_tolerance": 0 }
 }
 ```
 
-📖 How each mode works, the pool self-heal, limits and examples are in
-[lx-urltest.md](lx-urltest.md).
+A reserve: `main-a` and `main-b` first, `reserve` only while both are silent:
+
+```json
+{
+  "type": "urltest", "tag": "auto",
+  "outbounds": ["main-a", "main-b", "reserve"],
+  "mode": "failover"
+}
+```
+
+The former `mode: failover`, which held the fastest node, is now `mode: fastest` with
+`tolerance: false`; a config with `mode: failover` starts and works by list order.
+
+**`balancer` self-heal** works between scheduled checks and has no config keys:
+
+- a connection that does not open through a node is retried once through another slot;
+- a node that refuses connections is struck out in under a second; a node that accepts and stays
+  silent is skipped by new connections from the 5th second and struck out in 41 s;
+- a node is struck out only when it stays silent on its own probe while a control node answers:
+  device sleep and network changes leave the pool alone;
+- only a node that answered its probe takes an empty slot; the scheduled check keeps a reserve of
+  `max(⌈pool/2⌉, 1)` live nodes outside the pool, and they are taken first;
+- a site closed to one node moves to the next node of the pool; a node that breaks connections more
+  often than the rest or is struck out twice between checks goes to quarantine.
+
+Pool state: `sing-box api group pool <tag>` and `GetPool` (a build with `with_lx_command`,
+[§8](#8-observability-commandclient-extensions)).
+
+📖 How each mode works — [lx-urltest.md](lx-urltest.md); [pool self-heal](lx-urltest.md#pool-self-heal)
+with failure scenarios and limits; [`failover`](lx-urltest.md#4-failover--first-live-node-in-list-order);
+[`tolerance: false`](lx-urltest.md#holding-a-node-tolerance-false); how a group checks its nodes —
+[lx-urltest.md §5](lx-urltest.md#5-how-a-group-checks-its-nodes); the
+feature — [URLTEST_BALANCE](../SPECS/FEATURES/007-URLTEST_BALANCE/FEATURE.md); the self-heal rules —
+[skipping a dead slot in round-robin](../SPECS/TASKS/019-URLTEST/HISTORY.md#task-138).
 
 ---
 
@@ -318,6 +355,7 @@ choice is set per node.
 | Key | Default | What it sets |
 |-----|---------|--------------|
 | `tls.reality.key_share` | `""` | `""` — as the fingerprint carries; `"classical"` — strip the hybrid (Xray < v26.9.8 only); `"hybrid"` — require the hybrid, an error at once on a fingerprint without it |
+| `tls.reality.client_version` | unset = `26.3.27` | The client version the server checks against its `minClientVer` / `maxClientVer`: three numbers 0–255 separated by dots, for example `"0.0.1"`. Only for a server whose operator set other bounds; a malformed value fails at load |
 
 ```json
 "reality": { "enabled": true, "public_key": "…", "short_id": "0123abcd", "key_share": "classical" }
@@ -340,11 +378,11 @@ config keys: the methods are in a build with `with_lx_command` (part of
 
 | Method | What it returns or does |
 |--------|-------------------------|
-| `URLTestOutbound(tag, link, timeout)` | an on-demand delay test of one node |
-| `GetRules()` | the route and DNS rule table |
+| `URLTestOutbound(tag, link, timeout)` | an on-demand delay test of one node; the delay comes only in the reply and does not change the core's delay record |
+| `GetRules()` | the route and DNS rule table and its finals, with a match count and traffic per rule |
 | `GetGroups()` | outbound groups and their choice |
 | `GetOutbounds()` | a flat list of outbounds and endpoints; for WG/AWG — state and idle time |
-| `GetPool(groupTag)` | the `round_robin` pool slots with state and counters |
+| `GetPool(groupTag)` | the `balancer` pool slots with state and counters |
 | `GetPoolState(groupTag)` | the same plus moved keys, address problems and the freeze |
 | `GetDNSGroups()` | the live state of every `group` DNS server |
 | `GetRunningConfig()` | the canonical JSON of the running config |
@@ -358,7 +396,7 @@ Connections in the stream carry a `detourList` field — the path through `detou
 outbound.
 
 ```sh
-sing-box api group pool auto     # the round_robin pool of group auto (a build with with_lx_command)
+sing-box api group pool auto     # the balancer pool of group auto (a build with with_lx_command)
 ```
 
 The fields of each method and their values are in [lx-observability.md](lx-observability.md).
@@ -576,5 +614,52 @@ The link changes at runtime with `sing-box api impair set|schedule|status` and t
 commands.
 
 Every key with its range, sublinks, the schedule, profiles, runtime control, how datagrams and
-streams are degraded, the errors and recipes for `round_robin` and `failover` tests — in
+streams are degraded, the errors and recipes for `balancer` and `failover` tests — in
 [lx-impair.md](lx-impair.md).
+
+---
+
+## 16. Linux: `auto_redirect` and `rp_filter`
+
+`auto_redirect` on a `tun` inbound adds firewall rules to the routes of `auto_route`: TCP connections of the machine and of its LAN clients are redirected into the core by these rules. It exists only on Linux and only together with `auto_route`; without them the config is rejected at load time with `` `auto_redirect` is only supported on Linux `` or `` `auto_route` is required by `auto_redirect` ``. The rules are nftables by default. With the environment variable `DISABLE_NFTABLES=true` they are iptables, and `iptables` must be in `PATH`; without `ip6tables` IPv6 is left out with an error in the log. A TUN with `netns` works only with nftables.
+
+Once the rules are in place, the core changes kernel settings in `/proc/sys`:
+
+| Setting | When | While running | After a clean stop |
+|---------|------|---------------|--------------------|
+| `net.ipv4.ip_forward` | the TUN has an IPv4 address | `1` | `1` |
+| `net.ipv4.conf.<name>.rp_filter` for `all`, `default`, `lo` and every interface | the TUN has an IPv4 address | `0` | the value from before the start, see below |
+| `net.ipv6.conf.all.forwarding` | the TUN has an IPv6 address | `1` | `1` |
+| `net.ipv6.conf.<name>.accept_ra` that was `1` | the TUN has an IPv6 address and `net.ipv6.conf.all.forwarding` was not `1` yet; set right before forwarding is switched on | `2` | `2` |
+
+`rp_filter` is set to `0` because with the reverse-path check on, the kernel drops the redirected packets of LAN clients on the interface they came in on. A write the kernel refuses goes to the log as a warning `write /proc/sys/…`, and the start goes on. Upstream sing-box writes these values and puts none of them back. On Android the core leaves these settings alone.
+
+The fork puts `rp_filter` back (from `v1.14.7-lx.46`):
+
+- Before writing `0`, the core remembers every `rp_filter` value in `/proc/sys/net/ipv4/conf` that is not `0`.
+- When the last TUN with `auto_redirect` of this process in that network namespace stops, the remembered values are written back.
+- A key that no longer reads `0` at that moment is left as it is: someone changed it while the core was running.
+- Keys of interfaces that are gone are skipped. An interface created while the core was running is not in the list and keeps its `0`: Linux gives a new interface the value of `default`.
+- A failed write-back goes to the log as a warning; up to and including `v1.14.8-lx.52` it was not logged.
+- A reload of `sing-box run` (SIGHUP) closes the old instance before it starts the new one, so the values come back and are set to `0` again.
+
+In builds newer than `v1.14.8-lx.52` every change of `rp_filter` leaves a line in the log of the inbound (`inbound/tun[<tag>]: …`), level `info`:
+
+| When | Line |
+|------|------|
+| start, before `0` is written: the keys that change and what they held | `auto_redirect: setting rp_filter to 0 (was: all=1, default=1, eth0=2)` |
+| start, every key is `0` already, nothing to remember | `auto_redirect: rp_filter is already 0 everywhere, nothing to restore on stop` |
+| clean stop: the values written back | `auto_redirect: rp_filter restored (all=1, default=1, eth0=2)` |
+| stop, someone changed some of the keys while the core was running | the same line ends with `; left alone, changed while running: eth0=1` |
+| stop, every remembered key was changed | `auto_redirect: rp_filter not restored; left alone, changed while running: all=2` |
+| the kernel refuses a write-back (level `warn`) | `auto_redirect: restore rp_filter of eth0 to 2: <error>` |
+
+A second TUN with `auto_redirect` of the same process in the same network namespace logs nothing at its start: the zeros in the keys are the first one's. When there was nothing to remember, the stop logs nothing either.
+
+The values stay `0` when the process is killed with SIGKILL, crashes or is killed for memory. They can also stay `0` when `sing-box run` exits with `sing-box did not close!`: it does so if the stop takes longer than 10 s, and the TUN may not have been closed by then.
+
+Two sing-box processes with `auto_redirect` in one network namespace keep separate lists. The second one finds `0` everywhere, remembers nothing and logs `rp_filter is already 0 everywhere`. The first one to stop puts the values back, so the reverse-path check comes back on while the other one still runs.
+
+After a kill or a crash `sysctl net.ipv4.conf.all.rp_filter` shows `0`. The next start finds only zeros and remembers nothing, so its clean stop does not bring the values back either. The log of that start keeps the line `rp_filter is already 0 everywhere, nothing to restore on stop`: it shows that the values were zero before the start. They return with a reboot or with `sysctl -w net.ipv4.conf.<name>.rp_filter=<value>` for each key, with the value the machine had before.
+
+The fix, its acceptance runs and the conditions for dropping it — [rp_filter restore after auto_redirect](../SPECS/TASKS/173-AUTO_REDIRECT_RP_FILTER_RESTORE/SPEC.md).

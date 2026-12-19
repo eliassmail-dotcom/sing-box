@@ -222,20 +222,11 @@ func TestLxDNSClientRetryAfterLostDatagram(t *testing.T) {
 	}
 }
 
-func waitB107UDPQuery(t *testing.T, ctx context.Context, server *lxFakeUDPDNS) {
-	t.Helper()
-	ticker := time.NewTicker(time.Millisecond)
-	defer ticker.Stop()
-	for server.received.Load() < 1 {
-		select {
-		case <-ctx.Done():
-			t.Fatal("first DNS query did not reach server")
-		case <-ticker.C:
-		}
-	}
-}
-
-// An EDNS0 size increase resets the shared UDP connection under an active query.
+// A query raises the EDNS0 size while another is in flight on the shared
+// connection: UDPTransport.updateUDPSize resets the pool, the connection under
+// the first query is closed although nothing failed. The first query has to be
+// answered, not ended with "use of closed network connection" (the CI flake of
+// TestLxUDPFirstPairLargeEDNS0, made deterministic).
 func TestLxUDPResetUnderInFlightQuery(t *testing.T) {
 	server := lxServeUDPDNS(t, 300*time.Millisecond, 0)
 	transport := lxNewUDPTransport(t, server)
@@ -243,19 +234,18 @@ func TestLxUDPResetUnderInFlightQuery(t *testing.T) {
 	defer cancel()
 	firstDone := make(chan error, 1)
 	transport.ExchangeAsync(ctx, lxQuery("example.com.", mDNS.TypeA, 0), func(_ *mDNS.Msg, err error) { firstDone <- err })
-	waitB107UDPQuery(t, ctx, server)
+	for server.received.Load() < 1 {
+		time.Sleep(time.Millisecond)
+	}
 	_, secondErr := transport.Exchange(ctx, lxQuery("example.com.", mDNS.TypeAAAA, 4096))
-	select {
-	case firstErr := <-firstDone:
-		if firstErr != nil || secondErr != nil {
-			t.Fatalf("A=%v AAAA=%v", firstErr, secondErr)
-		}
-	case <-ctx.Done():
-		t.Fatal("first query did not complete")
+	firstErr := <-firstDone
+	if firstErr != nil || secondErr != nil {
+		t.Fatalf("A=%v AAAA=%v; server received %d, answered %d", firstErr, secondErr, server.received.Load(), server.answered.Load())
 	}
 }
 
-// Closing the transport must still end an outstanding query promptly.
+// Closing the transport under a pending query still ends the query at once:
+// the repeat after a pool reset does not turn Close into a wait for the deadline.
 func TestLxUDPCloseUnderInFlightQuery(t *testing.T) {
 	server := lxServeUDPDNS(t, 0, 1<<20)
 	transport := lxNewUDPTransport(t, server)
@@ -263,14 +253,20 @@ func TestLxUDPCloseUnderInFlightQuery(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	transport.ExchangeAsync(ctx, lxQuery("example.com.", mDNS.TypeA, 0), func(_ *mDNS.Msg, err error) { done <- err })
-	waitB107UDPQuery(t, ctx, server)
+	for server.received.Load() < 1 {
+		time.Sleep(time.Millisecond)
+	}
+	startTime := time.Now()
 	transport.multiplexer.Close()
 	select {
 	case err := <-done:
 		if err == nil {
-			t.Fatal("query unexpectedly succeeded after close")
+			t.Fatal("query answered by a closed transport")
 		}
-	case <-time.After(500 * time.Millisecond):
-		t.Fatal("query still pending after transport close")
+		if elapsed := time.Since(startTime); elapsed > 500*time.Millisecond {
+			t.Fatalf("query ended %s after Close", elapsed.Round(time.Millisecond))
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("query still pending 3 s after Close")
 	}
 }

@@ -77,6 +77,36 @@ type Options struct {
 	// TaildropRetentionDays is daemon.json's taildrop_retention_days
 	// (SPEC 176 §6а); 0 = 7 days.
 	TaildropRetentionDays int
+	// TailscaleStateGCOff is tailscale.state_gc: false — the collection
+	// deletes no directory (SPEC 180 §6).
+	TailscaleStateGCOff bool
+
+	// The daemon's directories (SPEC 180 §3), absolute, prepared by
+	// PrepareDaemonDirs. Empty = derived from StateDir (unit tests).
+	CoreDir      string
+	ResourcesDir string
+	TailscaleDir string
+	TaildropDir  string
+	// Limits of the core's own log file (core.log, SPEC 180 §5); 0 = the
+	// defaults.
+	CoreLogMaxSizeMB   int
+	CoreLogMaxBackups  int
+	CoreLogMaxAgeHours int
+	// StartWarnings are logged once the log is taken over: what the CLI found
+	// before it (daemon.json conversion, the Taildrop fallback).
+	StartWarnings []string
+	// ConvertedConfig is daemon.json read in the old flat form; the daemon
+	// writes it in sections once its core has started (SPEC 180 §7.1).
+	ConvertedConfig *DaemonConfig
+	// taildrop is tailscale.taildrop_dir and taildrop_owner after the start
+	// checks (SPEC 181), set by PrepareDaemonDirs.
+	taildrop taildropRoot
+	// folderProblems are the folders of daemon.json that failed their walk
+	// (SPEC 183); coreDirChecked: EnterCoreDir ran, coreDirEntered: it moved
+	// the process into core.dir.
+	folderProblems []daemonFolderProblem
+	coreDirChecked bool
+	coreDirEntered bool
 }
 
 const (
@@ -96,6 +126,12 @@ func Run(ctx context.Context, options Options) error {
 			defer release()
 		}
 	}
+	// The file actually taken over: none, or the default one, when
+	// daemon.log.file failed its check (SPEC 183 §4.2).
+	daemonLog := takeDaemonLogTaken()
+	if daemonLog.checked {
+		options.LogFile = daemonLog.path
+	}
 	// The core needs the service registry the CLI puts into its context
 	// (include.Context); without it the first apply panics inside the core.
 	if service.RegistryFromContext(ctx) == nil {
@@ -104,14 +140,32 @@ func Run(ctx context.Context, options Options) error {
 	// Before the core opens its first socket (SPEC 057).
 	raiseServiceNofile()
 
+	for _, warning := range options.StartWarnings {
+		log.Warn(warning)
+	}
 	stateStore, err := newStore(options.StateDir)
 	if err != nil {
 		return err
 	}
-	resourcesDir := filepath.Join(options.StateDir, "resources")
-	resourceStore, err := newResourceStore(resourcesDir)
-	if err != nil {
-		return err
+	absStateDir := options.StateDir
+	if abs, absErr := filepath.Abs(options.StateDir); absErr == nil {
+		absStateDir = abs
+	}
+	daemonDir := func(value string, name string) string {
+		if value != "" {
+			return value
+		}
+		return filepath.Join(absStateDir, name)
+	}
+	resourcesDir := daemonDir(options.ResourcesDir, defaultResourcesDirName)
+	// A resources.dir that failed its walk does not refuse the start: the
+	// routes answer 503 until it is fixed (SPEC 183 §4.4).
+	resourceStore := &resourceStore{dir: resourcesDir}
+	if !options.folderFailed(gateResources) {
+		resourceStore, err = newResourceStore(resourcesDir)
+		if err != nil {
+			return err
+		}
 	}
 	// Operator labels for the client directory (SPEC 066). A corrupt labels
 	// file must NOT keep the daemon down — the whole design principle here is
@@ -127,15 +181,17 @@ func Run(ctx context.Context, options Options) error {
 		Context:     ctx,
 		LogMaxLines: logMaxLines,
 	})
-	absStateDir := options.StateDir
-	if abs, absErr := filepath.Abs(options.StateDir); absErr == nil {
-		absStateDir = abs
-	}
 	// The core resolves a relative path of the config against the working
-	// directory; the daemon never changes it after this point.
-	workDir, err := os.Getwd()
-	if err != nil {
-		log.Warn(E.Cause(err, "lxd: read the working directory"))
+	// directory: core.dir, which the CLI enters before Run on every system
+	// (SPEC 180 §4); the daemon never changes it after this point.
+	// When core.dir could not be entered, workDir is core.dir all the same:
+	// the paths are computed as for a working core (SPEC 183 §4.6).
+	workDir := options.CoreDir
+	if !options.coreDirChecked || workDir == "" {
+		workDir, err = os.Getwd()
+		if err != nil {
+			log.Warn(E.Cause(err, "lxd: read the working directory"))
+		}
 	}
 	ownExecutable, err := resolveOwnExecutable()
 	if err != nil {
@@ -151,7 +207,15 @@ func Run(ctx context.Context, options Options) error {
 		validate:         execSelfCheck,
 		infoStateDir:     absStateDir,
 		workDir:          workDir,
-		infoResourcesDir: filepath.Join(absStateDir, "resources"),
+		infoResourcesDir: resourcesDir,
+		infoCoreDir:      daemonDir(options.CoreDir, defaultCoreDirName),
+		infoTailscaleDir: daemonDir(options.TailscaleDir, tailscaleStateRootName),
+		infoTaildropDir:  daemonDir(options.TaildropDir, defaultTaildropDirName),
+		taildrop:         options.taildrop,
+		paths:            &pathGate{},
+		coreDirPending:   options.coreDirChecked && !options.coreDirEntered,
+		tailscaleGCOff:   options.TailscaleStateGCOff,
+		convertedConfig:  options.ConvertedConfig,
 		infoLogPath:      options.LogFile,
 		infoTLS:          options.TLS,
 		startedAt:        time.Now(),
@@ -162,7 +226,16 @@ func Run(ctx context.Context, options Options) error {
 		host:             newHostCache(absStateDir),
 	}
 	control.advertiseAddr = options.Listen.Advertise()
+	for _, folder := range options.folderProblems {
+		control.paths.record(folder.key, folder.path, folder.problem, "")
+	}
+	control.paths.recordQuiet(gateDaemonLog, daemonLog.configured, daemonLog.problem, daemonLog.off)
+	control.paths.recordTaildrop(options.taildrop)
+	control.coreLog = newCoreLogRotator(options.LogFile, options.CoreLogMaxSizeMB, options.CoreLogMaxBackups, options.CoreLogMaxAgeHours)
 	control.tailscaleGC = newTailscaleGC(stateStore, options.TailscaleStateRetentionDays, options.TaildropRetentionDays, nil)
+	// Every close of the core from here on is bounded (SPEC 182).
+	control.closeDeadline = newCloseDeadline(stateStore)
+	defer control.closeDeadline.install()()
 	if len(options.Commands) > 0 {
 		if commandsSupported {
 			control.commands, err = newCommandRunner(options.Commands, commandOutcomeDir(options.LogFile, absStateDir),
@@ -242,16 +315,53 @@ func Run(ctx context.Context, options Options) error {
 	// for it — the launcher then fails to connect with no hint why. Listeners
 	// already open are closed before returning, so the ports are free for the
 	// retry after the operator fixes the file.
-	var listeners []net.Listener
-	for _, address := range options.Listen.Addresses() {
-		listener, listenErr := net.Listen("tcp", address)
-		if listenErr != nil {
-			for _, opened := range listeners {
-				_ = opened.Close()
+	//
+	// Signals are registered before the bind: under a service manager a
+	// control address that does not exist yet, or a port still held, is
+	// waited for up to an hour (SPEC 183 §4.10), and a stop must end that.
+	osSignals := make(chan os.Signal, 4)
+	signal.Notify(osSignals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(osSignals)
+	// Only the watcher closes listenStop; it says whether a stop came, so a
+	// SIGTERM that lands while the bind succeeds is not lost.
+	listenStop := make(chan struct{})
+	listenFinished := make(chan struct{})
+	listenStopped := make(chan bool, 1)
+	go func() {
+		for {
+			select {
+			case <-listenFinished:
+				listenStopped <- false
+				return
+			case <-ctx.Done():
+				close(listenStop)
+				listenStopped <- true
+				return
+			case received := <-osSignals:
+				if received != syscall.SIGHUP {
+					close(listenStop)
+					listenStopped <- true
+					return
+				}
 			}
-			startedService.Close()
-			return E.Cause(listenErr, "listen control channel at ", address)
 		}
+	}()
+	rawListeners, listenErr := listenWaiting(options.Listen.Addresses(), !stdoutIsTerminal(), listenStop)
+	close(listenFinished)
+	if <-listenStopped || errors.Is(listenErr, ErrStartStopped) {
+		for _, listener := range rawListeners {
+			_ = listener.Close()
+		}
+		startedService.Close()
+		log.Info("lxd: stopped before the control channel came up")
+		return nil
+	}
+	if listenErr != nil {
+		startedService.Close()
+		return listenErr
+	}
+	var listeners []net.Listener
+	for _, listener := range rawListeners {
 		if options.TLS {
 			listener = tls.NewListener(listener, tlsConfig(serverIdentity))
 		}
@@ -263,13 +373,10 @@ func Run(ctx context.Context, options Options) error {
 		return E.New("listen control channel: no address configured")
 	}
 
-	// Signals are registered before bootstrap: the first core start can be
-	// slow (TUN, binds), and a SIGTERM arriving during it must lead to a clean
-	// teardown, not the runtime default kill. Buffer > 1 so a SIGTERM arriving
-	// during a long SIGHUP apply is not lost.
-	osSignals := make(chan os.Signal, 4)
-	signal.Notify(osSignals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
-	defer signal.Stop(osSignals)
+	// The signals registered above stay through bootstrap: the first core
+	// start can be slow (TUN, binds), and a SIGTERM arriving during it must
+	// lead to a clean teardown, not the runtime default kill. Buffer > 1 so
+	// a SIGTERM arriving during a long SIGHUP apply is not lost.
 
 	// applyAccess is taken BEFORE the listener starts serving, so the first
 	// REST apply cannot race bootstrap.
@@ -283,6 +390,11 @@ func Run(ctx context.Context, options Options) error {
 			serveErr <- httpServer.Serve(listener)
 		}(listener)
 	}
+	// SPEC 181 §5.1-§5.2: the owner of received files, before the core
+	// starts.
+	installTaildropOwner(options.taildrop.owner)
+	defer installTaildropOwner(taildropOwner{})
+	control.taildropStartPass()
 	bootstrap(ctx, control, stateStore, options)
 	// The first collection pass sees the core as boot left it (SPEC 176 §6).
 	control.tailscaleGCPass()
@@ -292,6 +404,8 @@ func Run(ctx context.Context, options Options) error {
 	gcCtx, gcCancel := context.WithCancel(ctx)
 	defer gcCancel()
 	go control.runTailscaleGC(gcCtx, gcTicker.C)
+	go control.coreLog.run(gcCtx)
+	go control.writeConvertedConfigLater(gcCtx, convertedConfigIdleDelay)
 
 	if options.TLS {
 		maybePrintInvite(control, serverIdentity, options.Listen.Advertise())
@@ -346,14 +460,34 @@ func Run(ctx context.Context, options Options) error {
 // plain append redirect (or the SCM's missing stdio) and rotates it; in a
 // terminal the log stays on the operator's screen. release stops the
 // rotation; nil when nothing was taken over.
+//
+// The file must pass the check of SPEC 183 §2.3 first; one that fails is
+// not taken over and the lines stay where the service manager sends them,
+// except on macOS and Windows, which have no system log for a service: there
+// the default log file is taken over instead (§4.2).
 func TakeOverLog(options Options) (release func()) {
 	if options.LogFile == "" || !logRotationSupported || stdoutIsTerminal() {
 		return nil
 	}
-	rotator := newLogRotator(options.LogFile, options.LogMaxSizeMB, options.LogMaxBackups, options.LogMaxAgeHours)
+	taken := chooseDaemonLog(options.LogFile, fallbackLogPath(options))
+	problem := taken.problem
+	if problem != nil && taken.path == "" {
+		log.Warn(gateWarning(gateDaemonLog, options.LogFile, problem, taken.off))
+	}
+	setDaemonLogTaken(taken)
+	path := taken.path
+	if path == "" {
+		return nil
+	}
+	rotator := newLogRotator(path, options.LogMaxSizeMB, options.LogMaxBackups, options.LogMaxAgeHours)
 	if err := rotator.Start(); err != nil {
 		log.Warn(E.Cause(err, "lxd: log rotation disabled"))
+		taken.path = ""
+		setDaemonLogTaken(taken)
 		return nil
+	}
+	if problem != nil {
+		log.Warn(gateWarning(gateDaemonLog, options.LogFile, problem, taken.off))
 	}
 	return rotator.Stop
 }
@@ -407,7 +541,7 @@ func (w *sentTracker) Unwrap() http.ResponseWriter {
 // applyAccess.
 func shutdown(control *controller, startedService *daemon.StartedService, httpServer *http.Server, grpcServer interface{ Stop() }) {
 	previous, wasRunning := control.liveFacts()
-	_ = startedService.CloseService()
+	_ = control.closeDeadline.during(closeOperationShutdown, true, "", startedService.CloseService)
 	control.tailscaleGCSave()
 	if wasRunning {
 		control.hooks.postStop(hookOrigin{reason: hookReasonShutdown}, previous, "")
@@ -436,6 +570,7 @@ func bootstrap(ctx context.Context, control *controller, stateStore *store, opti
 		control.stateAccess.Unlock()
 		stateStore.ClearPending()
 	}
+	control.loadCoreCloseTimeout()
 
 	bootConfig, source := resolveBootConfig(stateStore, options)
 	if bootConfig == "" {
@@ -453,6 +588,19 @@ func bootstrap(ctx context.Context, control *controller, stateStore *store, opti
 		log.Info("lxd: config loaded from ", source, " but the recorded run-state is stopped — core not started (use --run or POST /admin/start)")
 		return
 	}
+	if err := control.coreCloseTimeoutBlocksBoot(bootConfig); err != nil {
+		// The same config would fail and hang the same way: no restart loop.
+		control.setFatal(err)
+		log.Error("lxd: ", err)
+		return
+	}
+	if err := control.coreDirReady(); err != nil {
+		// core.dir is not trusted (SPEC 183 §4.6): no hook, no core; the
+		// next apply or start checks again.
+		control.setFatal(err)
+		log.Error("lxd: boot from ", source, ": ", err, "; staying up")
+		return
+	}
 	origin := hookOrigin{reason: hookReasonBoot}
 	if err := control.hooks.preStart(origin, configFacts(bootConfig, nil)); err != nil {
 		// Fail-closed: the gate said no, the core does not start.
@@ -461,13 +609,14 @@ func bootstrap(ctx context.Context, control *controller, stateStore *store, opti
 		return
 	}
 	// The core gets the config with the Tailscale paths set (SPEC 176 §3).
-	coreConfig, err := control.coreContent(bootConfig)
+	coreConfig, err := control.startContent(bootConfig)
+	bootService := labelledService{control: control, operation: closeOperationBoot, content: bootConfig}
 	if err == nil {
-		err = startRetryingBusy(ctx, control.service, coreConfig, bootBusyRetrySleep)
+		err = startRetryingBusy(ctx, bootService, coreConfig, bootBusyRetrySleep)
 		if err != nil && control.revertReplacedResources() > 0 {
 			// SPEC 159: the boot config did not come up over a rule-set no core
 			// had confirmed; once more over the previous bytes.
-			err = startRetryingBusy(ctx, control.service, coreConfig, bootBusyRetrySleep)
+			err = startRetryingBusy(ctx, bootService, coreConfig, bootBusyRetrySleep)
 		}
 	}
 	if err != nil {
@@ -585,6 +734,8 @@ func reloadFromFile(ctx context.Context, control *controller, options Options) {
 		log.Error(E.Cause(result.Err, "lxd: reload rejected, instance untouched"))
 	case applyError:
 		log.Error(E.Cause(result.Err, "lxd: reload failed (infrastructure)"))
+	case applyUnavailable:
+		log.Error(E.Cause(result.Err, "lxd: reload not applied, instance untouched"))
 	default:
 		if result.RolledBack {
 			log.Error(E.Cause(result.Err, "lxd: reload failed, rolled back to last-good"))

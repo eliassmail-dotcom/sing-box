@@ -48,11 +48,6 @@ func applyTLSSpoof(conn net.Conn, spoof string, method tlsspoof.Method) (net.Con
 	return tlsspoof.NewConn(conn, method, spoof)
 }
 
-// Preserve the LX++ helper used by detour-aware callers.
-func NewDialerFromClientOptions(dialer N.Dialer, options ClientOptions) (N.Dialer, error) {
-	return NewDialerFromOptions(dialer, options)
-}
-
 func NewDialerFromOptions(dialer N.Dialer, options ClientOptions) (N.Dialer, error) {
 	if !options.Options.Enabled {
 		return dialer, nil
@@ -82,45 +77,13 @@ type ClientOptions struct {
 	KTLSCompatible       bool
 	DomainResolver       *option.DomainResolveOptions
 	DirectResolver       bool
-	// DialedThroughDetour marks that this client's TCP leg is carried by another
-	// outbound rather than the local network stack. It turns on ClientHello
-	// record fragmentation by default — see applyDetourFragmentDefault.
-	// lx: SPEC 060.
-	DialedThroughDetour bool
-}
-
-// DialedThroughDetour reports whether an outbound with these dialer options
-// sends its bytes through another outbound instead of the local network stack.
-//
-// Only an explicit `detour` is visible here, which is all that is needed: the
-// other way a dialer routes through another outbound, dialer.Options
-// .DefaultOutbound, is set solely by common/httpclient (the internal client for
-// rule-sets and subscriptions). Proxy outbounds never take that path — for them
-// "through someone else's server" always arrives from the config as `detour`.
-//
-// Kept here so the condition has exactly one definition: every TLS outbound
-// passes its DialerOptions through this rather than testing `Detour != ""`
-// itself. lx: SPEC 060.
-func DialedThroughDetour(options option.DialerOptions) bool {
-	return options.Detour != ""
+	DialedThroughDetour  bool
 }
 
 // applyDetourFragmentDefault enables record fragmentation when the connection is
 // carried by another outbound and the config asked for no fragmentation itself.
-//
-// Why: under a detour the leg forwards our ClientHello from its own address. If
-// the PMTU beyond that leg is smaller than the ClientHello, the packet is
-// dropped and the ICMP "fragmentation needed" never reaches us — the handshake
-// simply hangs for ~15s and dies as "EOF". Measured against live nodes: a 1488 B
-// ClientHello passes where 1502 B disappears, and the threshold belongs to the
-// path behind the leg, not to any protocol. Splitting the first TLS record puts
-// every piece under it.
-//
-// Cost is confined to the handshake: tlsfragment only rewrites the first record,
-// so steady-state traffic is untouched (0.1s vs a 12s timeout in measurement).
-//
-// An explicit `fragment` or `record_fragment` in the config always wins — this
-// only fills in the case where the user asked for nothing. lx: SPEC 060.
+// lx: SPEC 060; an explicit `fragment`, `record_fragment` or `finalmask_fragment`
+// always wins - this only fills in the case where the user asked for nothing.
 func applyDetourFragmentDefault(options *ClientOptions) {
 	if !options.DialedThroughDetour {
 		return
@@ -132,13 +95,11 @@ func applyDetourFragmentDefault(options *ClientOptions) {
 	options.Options.RecordFragment = &recordFragment
 }
 
-
 func NewClientWithOptions(options ClientOptions) (Config, error) {
 	if !options.Options.Enabled {
 		return nil, nil
 	}
-	// Preserve b49 explicit FinalMask validation and record-fragment default;
-	// LX.37's runtime detour strip only suppresses socket-level fragmentation.
+	// b49: explicit FinalMask validation; fragment wrappers need the Go TLS engine.
 	if options.Options.FinalMaskFragment != nil && options.Options.Engine != "" && options.Options.Engine != C.TLSEngineGo {
 		return nil, E.New("finalmask_fragment requires Go TLS engine")
 	}
@@ -185,14 +146,22 @@ func ClientHandshake(ctx context.Context, conn net.Conn, config Config) (Conn, e
 	return tlsConn, nil
 }
 
+// DialedThroughDetour reports whether the dialer options carry a detour
+// (another outbound). Transports that need detour-specific TLS behavior
+// pass their DialerOptions through this rather than testing `Detour != ""`
+// themselves. lx: SPEC 060.
+func DialedThroughDetour(options option.DialerOptions) bool {
+	return options.Detour != ""
+}
+
 type Dialer interface {
 	N.Dialer
 	DialTLSContext(ctx context.Context, destination M.Socksaddr) (Conn, error)
 }
 
 type defaultDialer struct {
-	dialer N.Dialer
-	config Config
+	dialer                 N.Dialer
+	config                 Config
 	adaptiveRecordFragment bool
 }
 
@@ -255,13 +224,12 @@ func (d *defaultDialer) dialContext(ctx context.Context, destination M.Socksaddr
 			func(attemptCtx context.Context, raw net.Conn) (net.Conn, error) {
 				// REALITY/uTLS configs contain per-handshake state. Do not
 				// share it between concurrent ClientHello attempts.
-				config := config.Clone()
+				raceConfig := config.Clone()
 				if d.adaptiveRecordFragment {
-					applyAdaptiveFragmentModeLx(attemptCtx, config)
+					applyAdaptiveFragmentModeLx(attemptCtx, raceConfig)
 				}
-				handshakeCtx, stage := beginHandshakeLx(attemptCtx, config)
-				raw = sniffGuardConnLx(handshakeCtx, raw, config) // LX35
-				tlsConn, err := aTLS.ClientHandshake(handshakeCtx, raw, config)
+				handshakeCtx, stage := beginHandshakeLx(attemptCtx, raceConfig)
+				tlsConn, err := aTLS.ClientHandshake(handshakeCtx, raw, raceConfig)
 				endHandshakeLx(handshakeCtx, stage, tlsConn, err)
 				if err != nil {
 					return nil, err
@@ -269,7 +237,8 @@ func (d *defaultDialer) dialContext(ctx context.Context, destination M.Socksaddr
 				return tlsConn, nil
 			})
 		if raceErr != nil {
-			// ECH retry is owned by DialTLSContext and uses a call-local clone.
+			// ECH rejections propagate to DialTLSContext, which retries with
+			// the ECH retry config (upstream lx behavior).
 			return nil, raceErr
 		}
 		tlsConn, ok := verifiedConn.(Conn)
@@ -279,7 +248,6 @@ func (d *defaultDialer) dialContext(ctx context.Context, destination M.Socksaddr
 		}
 		return tlsConn, nil
 	}
-
 	conn, err := d.dialer.DialContext(ctx, N.NetworkTCP, destination)
 	if err != nil {
 		return nil, err

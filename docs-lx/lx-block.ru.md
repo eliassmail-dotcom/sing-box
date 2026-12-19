@@ -60,10 +60,11 @@
 ## `lx.wg` — endpoint'ы WireGuard / AmneziaWG
 
 Подблок `idle` работает только в мобильной сборке (`with_lx_idle_suspend`). Десктопный бинарь
-отказывается стартовать, если в `idle` задано хоть что-то действующее: окно простоя, явный
-`teardown` (включая `"0"`), `lazy_build`, ненулевой `build_max` или `build_overflow: "build"`.
-`sing-box check` роутер не запускает и на десктопе такие ключи принимает. `buffers` и
-`connected_socket` работают в любой сборке.
+его пропускает: если в `idle` задано хоть что-то действующее (окно простоя, явный
+`teardown` (включая `"0"`), `lazy_build`, ненулевой `build_max` или `build_overflow: "build"`),
+ядро стартует, один раз пишет предупреждение и держит все endpoint'ы поднятыми. Поэтому конфиг
+из L×Box, который пишет `idle` по умолчанию, работает на десктопе как есть. До 2026-12-13 такой
+конфиг был ошибкой старта. `buffers` и `connected_socket` работают в любой сборке.
 
 | Ключ | Тип | По умолчанию | Что задаёт |
 |---|---|---|---|
@@ -119,7 +120,7 @@
 
 | Сообщение | Причина |
 |---|---|
-| `lx.wg.idle.* is set but this build lacks idle-suspend support; rebuild with -tags with_lx_idle_suspend (mobile-only feature)` | Действующий ключ `idle` в десктопной сборке |
+| `lx.wg.idle.* is ignored: this build lacks idle-suspend support (mobile-only feature), WireGuard endpoints stay up` (`WARN`, ядро стартует) | Действующий ключ `idle` в десктопной сборке |
 | `lx.wg.idle.suspend_reachable must be >= lx.wg.idle.suspend` | `suspend_reachable` меньше `suspend` |
 | `lx.wg.idle.<ключ> requires lx.wg.idle.suspend` | `suspend_reachable`, `teardown` или `lazy_build` без `suspend` |
 | `lx.wg.idle.<ключ> must be >= 0` | Отрицательная длительность или `build_max` |
@@ -166,7 +167,7 @@
 перехваченный позицией [`chain`](lx-chain.ru.md), — получает от ядра две вещи: размер пакета
 подгоняется под туннель снизу (`mtu_align`), а механизмы, которым нужен сокет ядра, фильтруются,
 когда его под узлом нет (`strip`). Один список `except_outbounds` исключает узлы из обоих
-([SPEC 165](../SPECS/TASKS/165-CHAIN_DETOUR_REWRITE/SPEC.md)).
+([цепочка как перезапись `detour`](../SPECS/TASKS/073-CHAIN/HISTORY.md#task-165)).
 
 ```jsonc
 "lx": {

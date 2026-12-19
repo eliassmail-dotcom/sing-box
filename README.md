@@ -11,6 +11,8 @@
 
 It is a drop-in: the binary is still `sing-box`, the config is still sing-box JSON, and `-lx` appears only in the version string. Every `upstream/stable` release is merged; a build without the fork's tags and a config without its fields behave as upstream, byte for byte.
 
+**[Interactive architecture map →](https://leadaxe.github.io/sing-box-lx/)** How traffic passes through the core, layer by layer: inbounds, the TUN stack, routing, DNS, the internal NAT, outbounds, the boundary with an Android app. Seven step-by-step scenarios, every step linked to the code. The map describes the 1.15 line.
+
 The project is free and developed in spare time — **[support it](docs-lx/donate.md)** if it is useful to you.
 
 ## What you get
@@ -171,7 +173,7 @@ The path shows in `detourList` and `GetChainStatus`, every change to a node in `
 
 ### `urltest` balances across a pool or holds one node until it fails
 
-A group of nodes spreads connections over several servers, keeps a reserve in list order or holds on to one working server, instead of always picking the node with the lowest delay. `mode: balancer` with `balancer{…}` spreads connections over a pool of live nodes and keeps each site on its own node; `mode: failover` uses the first live node of the `outbounds` list, moves down the list when it fails and comes back up when a node above answers again; `tolerance: false` holds the node until it fails and probes only that node; `fastest`, the default, when a connection through a node fails to open, penalises the node and opens the connection through the next one. The former names `least_test` and `round_robin` are accepted with a startup warning.
+A group of nodes spreads connections over several servers, keeps a reserve in list order or holds on to one working server, instead of always picking the node with the lowest delay. `mode: balancer` with `balancer{…}` spreads connections over a pool of live nodes and keeps each site on its own node; `mode: failover` uses the first live node of the `outbounds` list, moves down the list when it fails and comes back up when a node above answers again; `tolerance: false` holds the node until it fails and probes only that node; `fastest`, the default, gives a connection that fails to open one second attempt through another node; when it opens there, the first node gets a penalty, and a node with three penalties ranks below the good ones. The former names `least_test` and `round_robin` are accepted with a startup warning.
 
 A pool server that goes down between checks drops no requests: the connection opens through a neighbouring slot. A node that refuses connections leaves the pool in under a second; a node that accepts and stays silent is skipped by new connections from the 5th second and struck out in 41 s. Its slot is taken at once by a node from the reserve of `max(⌈pool/2⌉, 1)` live nodes the scheduled check keeps. A node is struck out only when it stays silent on its own probe while a control node answers, so a phone falling asleep, a Wi-Fi switch or an ISP outage leave the pool alone; while nobody answers, the pause between checks grows 15 → 30 → 60 → 120 s and does not drain the battery. A site closed to one node opens through another node of the pool, while the rest of the traffic stays on its nodes.
 
@@ -180,7 +182,7 @@ A pool server that goes down between checks drops no requests: the connection op
   "mode": "balancer", "balancer": { "pool": 3 } }   // sticky by ["process","domain"] by default
 ```
 
-Limits: recovery from failed connections works only in `balancer`; UDP failures move no sites; a network change the platform does not report (Windows Modern Standby included) can strike out a live node once, and it comes back by itself. The pool state for a UI (`GetPool`) is in a build with `with_lx_command`. The cost per connection — [measurements](SPECS/TASKS/138-URLTEST_RR_SKIP_DEAD_SLOT/IMPLEMENTATION_REPORT.md).
+Limits: recovery from failed connections works only in `balancer`; UDP failures move no sites; a network change the platform does not report (Windows Modern Standby included) can strike out a live node once, and it comes back by itself. The pool state for a UI (`GetPool`) is in a build with `with_lx_command`. The cost per connection — [measurements](SPECS/TASKS/019-URLTEST/HISTORY.md#task-138-implementation-report).
 
 No build tag · verified on a device with a real multi-node pool · [feature](SPECS/FEATURES/007-URLTEST_BALANCE/FEATURE.md) · [guide](docs-lx/lx-urltest.md#pool-self-heal) ([RU](docs-lx/lx-urltest.ru.md#самовосстановление-пула)) · [`failover`](docs-lx/lx-urltest.md#4-failover--first-live-node-in-list-order) ([RU](docs-lx/lx-urltest.ru.md#4-failover--первый-живой-узел-по-порядку-списка))
 
@@ -223,7 +225,7 @@ sing-box lxd --state-dir ./lxd-state -c config.json
 - **mTLS with enrolment.** The daemon is its own CA, prints a one-time invite and knows clients by certificate afterwards.
 - **Host telemetry.** CPU per core, memory, temperature, disks, interfaces and an IP → device directory, over the same port.
 - **Rule-sets and geo bases are uploaded by name.** `PUT /admin/resources/{name}` refuses a rule-set the core cannot load and keeps the previous copy until a core has started with the new one.
-- **The core updates itself on a Linux router.** `sing-box lxd update` downloads the release asset for the platform, verifies it against `SHA256SUMS`, swaps the binary atomically, restarts the service and rolls back if the new one does not come up; on a router with little flash it switches to a low-space mode.
+- **The core updates itself on a Linux router and on macOS.** `sing-box lxd update` downloads the release asset for the platform, verifies it against `SHA256SUMS`, swaps the binary atomically, restarts the service and rolls back if the new one does not come up; on a router with little flash it switches to a low-space mode.
 - **Service install.** Automatic on macOS and Windows. On Linux (systemd, OpenWrt / procd) the daemon prints a ready recipe and does not touch the disk; for OpenWrt there is an [installer script](scripts-lx/openwrt/README.md).
 
 Limits: not in the Windows 7 build and not in the AAR.
@@ -360,6 +362,7 @@ Use the `chrome`, `firefox` or `safari` fingerprint and leave `key_share` empty 
 
 | | |
 |---|---|
+| Architecture map | [leadaxe.github.io/sing-box-lx](https://leadaxe.github.io/sing-box-lx/) ([RU](https://leadaxe.github.io/sing-box-lx/?lang=ru)) — interactive: the layers of the core, the path of a packet, step-by-step scenarios with links to the code; the 1.15 line |
 | Config overview | [docs-lx/lx-config.md](docs-lx/lx-config.md) ([RU](docs-lx/lx-config.ru.md)) — every field of every feature, with examples |
 | Protocols & transports | [docs-lx/protocols-transports.md](docs-lx/protocols-transports.md) ([RU](docs-lx/protocols-transports.ru.md)) — XHTTP, AmneziaWG, MASQUE, REALITY, VLESS `encryption`, TrustTunnel in depth |
 | How the Xray protocols work | [docs-lx/xray-protocols-explained.md](docs-lx/xray-protocols-explained.md) ([RU](docs-lx/xray-protocols-explained.ru.md)) — REALITY, Vision, XHTTP, VLESS `encryption`: mechanics, Xray ↔ sing-box-lx examples |

@@ -797,7 +797,7 @@ Notes:
 - Everything here is byte-compatible with amneziawg-go v3.1 (commit `b5928ef`,
   2026-08-28): the same nonce/keystream layout, the same classification order, the
   same padding/trailer rules. Verified against a live `protocol_version 3.1` server —
-  [SPEC 080](../SPECS/TASKS/080-AWG3_HEADER_PROTECTION_TIMINGS/SPEC.md).
+  [AWG3 header protection and timings](../SPECS/TASKS/080-AWG3_HEADER_PROTECTION_TIMINGS/SPEC.md).
 
 ---
 
@@ -833,7 +833,7 @@ device.
 | `public_key` | string (base64) | ✅¹ | — | endpoint PKIX public key, DER (`x509.ParsePKIXPublicKey`, ECDSA) |
 | `ip` | string (CIDR) | ✅² | — | local IPv4 inside the tunnel; a bare address → `/32` |
 | `ipv6` | string (CIDR) | ✅² | — | local IPv6 inside the tunnel; a bare address → `/128` |
-| `tls` | object | — | — | the standard outbound TLS block — `server_name`, `insecure`, `disable_sni`, `fragment`, `record_fragment`, `fragment_fallback_delay`, … Same container every other TLS outbound uses |
+| `tls` | object | — | — | the standard outbound TLS block — `server_name`, `insecure`, `disable_sni`, `fragment`, `record_fragment`, `fragment_fallback_delay`, … Same container every other TLS outbound uses. Ignored by masque on every `vhttp`, with one warning line per node: `alpn` (ALPN follows `vhttp`), `utls`, `reality`, `ech`, `kernel_tx`, `kernel_rx` and an `engine` other than `go`; the node comes up as if they were absent |
 | `uri` | string | — | per profile³ | CONNECT-IP request URI |
 | `mtu` | int | — | `1280` | userspace-stack MTU. On `h2`, max `16000` (one IP packet = one HTTP/2 DATA frame). Nodes above masque (via `detour`, a group, or on a `chain` position) get a packet size that fits this `mtu` automatically: `mtu` on tunnels, `initial_packet_size` and PMTUD off on hysteria2/tuic/hysteria (at 1280: 1232 for an IPv6 server, 1252 for IPv4; [lx-block.md](lx-block.md#lxdetourmtu_align--path-mtu--packet-size-alignment)). The outer QUIC to the server starts at `mtu + 51` (clamped 1200…1452) |
 | `idle_timeout` | duration | — | inherits `lx.masque.idle_timeout`, else off | suspend the tunnel after this long with no traffic (frees the gVisor stack, pumps and QUIC keepalive); the next dial rebuilds it. Absent → the global `lx.masque.idle_timeout` ([lx-block.md](lx-block.md)); an explicit `0` or a negative value keeps this node up whatever the global default; only a positive value enables suspend |
@@ -1104,6 +1104,7 @@ added or changed.
 | `public_key` | base64url, 32 bytes | — | The server's X25519 public key (Xray `publicKey`) |
 | `short_id` | hex, up to 8 bytes | — | Client tag (Xray `shortId`) |
 | `key_share` | `""` \| `"hybrid"` \| `"classical"` | `""` | Key share form in the ClientHello ([§5.2](#52-fingerprints-and-the-hybrid-key-share)) |
+| `client_version` | string `"X.Y.Z"`, each number 0–255 | unset = `26.3.27` | The client version the server compares with its `minClientVer` / `maxClientVer`. Set it only for a server whose operator chose other bounds, for example `"0.0.1"`. Digits only, no leading zeros |
 
 | `key_share` | ClientHello | Works against |
 |---|---|---|
@@ -1135,7 +1136,7 @@ key share before `X25519`. The core does not substitute the fingerprint.
 
 `AuthKey` is computed from the key the server will choose: pure X25519 if present in
 `key_share`, otherwise the X25519 part of the hybrid. The client version in the session
-id is the required minimum.
+id is the required minimum, `26.3.27`, unless the node sets `client_version`.
 
 The choice is per node because the core cannot choose between "the server rejects" and "the
 network loses": some networks lose the two-segment hybrid hello while the one-segment classical
@@ -1170,6 +1171,7 @@ under `detour` overall:
 | `short_id` longer than 8 bytes | `invalid short_id` |
 | `short_id` not hex | `decode short_id: …` |
 | `key_share` outside the set | `unknown reality key_share: X (expected "hybrid" or "classical")` |
+| `client_version` outside the format, `""` included | `invalid reality client_version: "1.2" (expected three numbers from 0 to 255 separated by dots, without leading zeros, e.g. "26.3.27")` |
 | `key_share: "hybrid"` on a fingerprint without the hybrid (at handshake) | `reality key_share "hybrid": fingerprint Edge 85 carries no X25519MLKEM768 key share` |
 | the server rejected the client (any reason) | `reality verification failed` — not a config error; the causes are in [xray-protocols-explained §2.7](xray-protocols-explained.md#27-typical-failures) |
 
@@ -1276,7 +1278,7 @@ Every TCP connection is a `CONNECT host:port` stream, every UDP session a
 `CONNECT _udp2` stream carrying framed datagrams; all streams of a node share one
 session. The `trusttunnel` outbound talks to the official endpoint
 (`trusttunnel_endpoint`) and to our inbound; the `trusttunnel` inbound serves the
-official clients and our outbound. Feature: [018-TRUSTTUNNEL](../SPECS/FEATURES/018-TRUSTTUNNEL/FEATURE.md).
+official clients and our outbound. Feature: [TrustTunnel](../SPECS/FEATURES/018-TRUSTTUNNEL/FEATURE.md).
 
 ## 6.2 Outbound fields
 

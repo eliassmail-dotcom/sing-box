@@ -11,9 +11,11 @@ package wireguard
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
 	"strconv"
+	"syscall"
 	"testing"
 	"time"
 
@@ -65,16 +67,25 @@ func newQuiesceTestEndpoint(t *testing.T) (*Endpoint, pause.Manager, uint16) {
 	return e, pause.ManagerFromContext(ctx), port
 }
 
-// udpPortHeld reports whether something still owns the wildcard UDP port —
-// exactly the address StdNetBind listens on, so a bind attempt collides with
-// the device's socket and nothing else.
+// udpPortHeld reports whether something listens on the UDP port, without
+// binding it: a datagram to a port nobody holds comes back as ICMP port
+// unreachable, which a connected socket reads as ECONNREFUSED; a held port
+// (the device drops the junk byte) stays silent. The probe must not bind the
+// port itself: the device's bind runs asynchronously after Start, a listen_port
+// bind is not retried, and a probe holding the port at that instant left the
+// device down for good ("address already in use", the old flake of this file).
 func udpPortHeld(port uint16) bool {
-	conn, err := net.ListenPacket("udp4", ":"+strconv.Itoa(int(port)))
+	conn, err := net.Dial("udp4", "127.0.0.1:"+strconv.Itoa(int(port)))
 	if err != nil {
-		return true
+		return false
 	}
-	_ = conn.Close()
-	return false
+	defer conn.Close()
+	if _, err = conn.Write([]byte{0}); err != nil {
+		return !errors.Is(err, syscall.ECONNREFUSED)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+	_, err = conn.Read(make([]byte, 1))
+	return !errors.Is(err, syscall.ECONNREFUSED)
 }
 
 // waitUDPPort polls until the port is held (or free) or the window runs out.
@@ -117,6 +128,43 @@ func TestQuiesceForShutdownClosesSocket(t *testing.T) {
 	if err := e.Close(); err != nil {
 		t.Fatalf("Close after QuiesceForShutdown: %v", err)
 	}
+}
+
+// A network wake after the pre-pass must not bring the device back Up: the box
+// is closing, and an Up would reopen the socket the pre-pass has just released.
+// The pauseSeq stamp stops only an event queued before the quiesce; this one
+// arrives after it. There is no "handler has run" mark on this line, so the
+// test watches the port for a second after the wake: a slow run can pass
+// without the check, but cannot fail with it. A lost ICMP reply reads as a
+// held port, so "held" counts only when three probes in a row agree, before
+// the quiesce (the device's own Up has run) and after the wake.
+func TestNetworkWakeAfterQuiesceKeepsSocketClosed(t *testing.T) {
+	e, manager, port := newQuiesceTestEndpoint(t)
+	if !udpPortHeldSure(port) {
+		t.Fatalf("precondition: the started endpoint holds port %d", port)
+	}
+	e.QuiesceForShutdown()
+	if !waitUDPPort(port, false, 2*time.Second) {
+		t.Fatalf("precondition: QuiesceForShutdown releases port %d", port)
+	}
+	manager.NetworkPause()
+	manager.NetworkWake()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if udpPortHeldSure(port) {
+			t.Fatalf("a network wake after QuiesceForShutdown reopened the WireGuard socket on port %d", port)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func udpPortHeldSure(port uint16) bool {
+	for range 3 {
+		if !udpPortHeld(port) {
+			return false
+		}
+	}
+	return true
 }
 
 // Close after the pre-pass still runs the full teardown, and a pre-pass stamped

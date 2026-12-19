@@ -21,6 +21,15 @@ package transport
 // local, resolved, tailscale, openvpn and openconnect DNS transports. The
 // client's parking of identical questions is untouched — a retry still waits,
 // only not for long.
+//
+// A reset of the connection pool under the first send (UDPTransport.Reset when
+// a query raises the EDNS0 size, the router's reset of its transports) ends that
+// send with net.ErrClosed although the connection did not fail: the reset just
+// replaced it. The error comes bare from the pool when the query was waiting
+// for its answer, and wrapped as a write error when the reset closed the
+// connection between its acquire and the write. Such a send is repeated at
+// once on the new connection, at most udpRetransmitLimitLx times; a closed transport fails each repeat at once, so
+// Close still ends the query without delay.
 
 import (
 	"context"
@@ -112,7 +121,7 @@ func (t *UDPTransport) exchangeAsyncLx(ctx context.Context, message *mDNS.Msg, c
 	firstSend = func(response *mDNS.Msg, err error) {
 		if errors.Is(err, net.ErrClosed) && attemptCtx.Err() == nil {
 			access.Lock()
-			resend := !finished && resets < limit
+			resend := !finished && resets < udpRetransmitLimitLx
 			resets++
 			access.Unlock()
 			if resend {

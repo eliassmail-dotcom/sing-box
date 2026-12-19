@@ -143,7 +143,7 @@ type sniffGuardIPWarmup struct {
 	node  *lxsniffguard.Node
 }
 
-func (s sniffGuardIPWarmup) IPWarmupEligible() bool     { return s.inner.IPWarmupEligible() }
+func (s sniffGuardIPWarmup) IPWarmupEligible() bool { return s.inner.IPWarmupEligible() }
 func (s sniffGuardIPWarmup) BeginIPWarmupProbe() func() { return s.inner.BeginIPWarmupProbe() }
 
 // Warmup opens its own authenticated TLS connection rather than calling

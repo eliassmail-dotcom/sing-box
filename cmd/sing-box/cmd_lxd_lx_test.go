@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -131,7 +132,7 @@ func TestPrepareServiceConfigDecidesEverything(t *testing.T) {
 
 	// userScope=true skips the root requirement (a user agent installs as the
 	// invoking user) — the config logic is scope-independent.
-	first, err := prepareServiceConfig(dir, true)
+	first, err := prepareServiceConfig(dir, true, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,12 +153,36 @@ func TestPrepareServiceConfigDecidesEverything(t *testing.T) {
 
 	// Reinstall: address and secret must survive — moving the channel or
 	// rotating the secret silently would strand enrolled clients/operators.
-	second, err := prepareServiceConfig(dir, true)
+	second, err := prepareServiceConfig(dir, true, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if second.Listen.Advertise() != first.Listen.Advertise() || second.Secret != first.Secret {
 		t.Fatalf("reinstall must keep address and secret: %+v vs %+v", second, first)
+	}
+
+	// SPEC 129 §2.8: the macOS installer names the updater of the service's
+	// binary; elsewhere install writes no commands. An operator's entry stays.
+	command := lxd.ServiceUpdateCommand(true, "")
+	if runtime.GOOS == "darwin" && !strings.HasSuffix(command, " lxd update") {
+		t.Fatalf("macOS names the updater, got %q", command)
+	}
+	if runtime.GOOS != "darwin" && command != "" {
+		t.Fatalf("only the macOS installer writes commands.update, got %q", command)
+	}
+	if first.Commands["update"] != command || second.Commands["update"] != command {
+		t.Fatalf("commands.update: want %q, got %q and %q", command, first.Commands["update"], second.Commands["update"])
+	}
+	second.Commands = map[string]string{"update": "/opt/own-updater"}
+	if err = lxd.SaveDaemonConfig(dir, second); err != nil {
+		t.Fatal(err)
+	}
+	third, err := prepareServiceConfig(dir, true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if third.Commands["update"] != "/opt/own-updater" {
+		t.Fatalf("an operator's update command must stay, got %q", third.Commands["update"])
 	}
 }
 
@@ -258,5 +283,77 @@ func TestInstallInviteName(t *testing.T) {
 		if got := installInviteName(testCase.out, testCase.name, testCase.nameSet); got != testCase.want {
 			t.Fatalf("%+v: got %q", testCase, got)
 		}
+	}
+}
+
+// The daemon works from core.dir on every system, so a relative path of
+// the config (cache.db) lands there, not in "/"; its own paths stay where
+// they pointed from the starting directory (SPEC 180 §4).
+func TestEnterCoreDirOnEverySystem(t *testing.T) {
+	start := t.TempDir()
+	t.Chdir(start)
+	t.Setenv("TMPDIR", t.TempDir())
+	options := absDaemonPaths(lxd.Options{
+		StateDir:   "lxd-state",
+		LogFile:    "lxd.log",
+		ConfigPath: "seed.json",
+	})
+	if err := enterCoreDir(&options); err != nil {
+		t.Fatal(err)
+	}
+	workDir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantDir, err := filepath.EvalSymlinks(filepath.Join(start, "lxd-state", "core"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotDir, err := filepath.EvalSymlinks(workDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotDir != wantDir || options.CoreDir != filepath.Join(start, "lxd-state", "core") {
+		t.Fatalf("working directory %q (%q), want core.dir %q", gotDir, options.CoreDir, wantDir)
+	}
+	for name, path := range map[string]string{"log": options.LogFile, "seed": options.ConfigPath} {
+		if filepath.Dir(path) != filepath.Dir(options.StateDir) {
+			t.Fatalf("%s path %q is not beside the state dir %q", name, path, options.StateDir)
+		}
+	}
+	if err = os.WriteFile("cache.db", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(filepath.Join(wantDir, "cache.db")); err != nil {
+		t.Fatalf("relative cache.db is not in core.dir: %v", err)
+	}
+}
+
+// A file as the state dir refuses the start; a file as core.dir does not
+// (SPEC 183 §4.6): the process stays where it started, the core does not
+// start until the folder is fixed.
+func TestEnterCoreDirRefusesFile(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("TMPDIR", t.TempDir())
+	if err := os.WriteFile("taken", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	options := lxd.Options{StateDir: absPathOr("taken")}
+	if err := enterCoreDir(&options); err == nil {
+		t.Fatal("a file as the state dir was accepted")
+	}
+	if err := os.MkdirAll("state", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join("state", "core"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.Getwd()
+	options = lxd.Options{StateDir: absPathOr("state")}
+	if err := enterCoreDir(&options); err != nil {
+		t.Fatalf("a file as core.dir: %v", err)
+	}
+	if after, _ := os.Getwd(); after != before {
+		t.Fatalf("entered %s", after)
 	}
 }

@@ -40,7 +40,7 @@ type resolveDialer struct {
 	queryOptions        adapter.DNSQueryOptions
 	fallbackDelay       time.Duration
 	ipRace              *lxIPRace
-	adaptiveVerifiedTCP bool // native direct VLESS REALITY only
+	adaptiveVerifiedTCP bool // enabled during VLESS native REALITY construction only
 }
 
 func NewResolveDialer(ctx context.Context, dialer N.Dialer, parallel bool, server string, queryOptions adapter.DNSQueryOptions, fallbackDelay time.Duration) ResolveDialer {
@@ -116,9 +116,8 @@ func (d *resolveDialer) DialContext(ctx context.Context, network string, destina
 	}
 	if d.parallel {
 		return N.DialParallel(ctx, d.dialer, network, destination, addresses, addresses[0].Is6(), d.fallbackDelay)
-	} else {
-		return N.DialSerial(ctx, d.dialer, network, destination, addresses)
 	}
+	return N.DialSerial(ctx, d.dialer, network, destination, addresses)
 }
 
 func (d *resolveDialer) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
@@ -182,28 +181,15 @@ func (d *resolveParallelNetworkDialer) DialParallelNetwork(ctx context.Context, 
 	if err != nil {
 		return nil, err
 	}
-	// A caller-provided list has no DNS-generation provenance. Keep the
-	// upstream path for it rather than populating the authenticated race cache.
-	resolvedHere := len(destinationAddresses) == 0 && destination.IsDomain()
-	generation := d.ipRace.currentGeneration()
-	if resolvedHere {
+	if len(destinationAddresses) == 0 && destination.IsDomain() {
 		ctx = log.ContextWithOverrideLevel(ctx, log.LevelDebug)
 		destinationAddresses, err = d.lookupLx(ctx, destination.Fqdn) // lx: SPEC 139 — d.router.Lookup inside a `lookup` stage
 		if err != nil {
 			return nil, err
 		}
-		if len(destinationAddresses) == 0 {
-			return nil, E.New("DNS returned no IP addresses for ", destination.Fqdn)
-		}
 	}
 	if fallbackDelay == 0 {
 		fallbackDelay = d.fallbackDelay
-	}
-	if resolvedHere && d.ipRace != nil && N.NetworkName(network) == N.NetworkTCP && len(destinationAddresses) > 1 {
-		return d.ipRace.dialAtGeneration(ctx, destination, destinationAddresses, destinationAddresses[0].Is6(), generation, false,
-			func(raceCtx context.Context, address netip.Addr) (net.Conn, error) {
-				return d.dialer.DialParallelNetwork(raceCtx, network, destination, []netip.Addr{address}, strategy, fallbackDelay)
-			})
 	}
 	if d.parallel || len(destinationAddresses) <= 1 {
 		return d.dialer.DialParallelNetwork(ctx, network, destination, destinationAddresses, strategy, fallbackDelay)

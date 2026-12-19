@@ -108,7 +108,7 @@ Every tick, each endpoint goes through a chain of checks, cheapest first:
 3. **Idle clock**: `IdleSince() < window` → too early.
 4. **Already down** (stopped or closed) → someone else's state, don't touch.
 5. **Live TCP flows**: the device gVisor stack's `CurrentEstablished` gauge > 0 → established connections exist (a download, a push socket) → don't suspend. The gate is precise, and keepalives do not affect it: a keepalive is not a TCP flow.
-6. **Counter delta**: rx+tx grew by ≥ 4096 bytes since the previous decision → live UDP/QUIC traffic → refresh the clock, don't suspend. The gate compares against a threshold instead of catching any change: WG keepalive (32 B/interval) and rekeys (~240 B/~2 min) move the counters forever. A `persistent_keepalive` peer must still be able to sleep, because silencing its timers is half the win. A silent QUIC flow with rare pings below the threshold will be suspended. That is an accepted trade-off: QUIC migrates or re-establishes.
+6. **Counter delta**: rx+tx grew by ≥ 4096 bytes since the previous decision → live UDP/QUIC traffic → refresh the clock, don't suspend. The gate compares against a threshold instead of catching any change: WG keepalive (32 B/interval) and rekeys (~240 B/~2 min) move the counters forever. A `persistent_keepalive_interval` peer must still be able to sleep, because silencing its timers is half the win. A silent QUIC flow with rare pings below the threshold will be suspended. That is an accepted trade-off: QUIC migrates or re-establishes.
 7. All quiet → `device.Down()`, log `lx idle: suspend <tag>`.
 
 ## 5. A wake after Down costs +1 RTT, after Close a rebuild
@@ -130,7 +130,7 @@ Level 1 delivers most of the RAM savings. Level 3 pays off with dozens of nodes,
 
 Only a dial through the endpoint wakes it (`DialContext`/`ListenPacket`/L3 forwarding). The dial re-opens the socket and workers, and the first packet waits for a fresh handshake: +1 RTT (14–21 ms on a nearby server, up to ~450 ms intercontinental). Throughput is unaffected.
 
-The +1 RTT cannot be removed. Waking with the crypto session intact (`BindUpdate` leaves the keys alone) was rejected for two reasons. A WireGuard session lives 120 s and is invalid past 180 s, while sleep lasts minutes, so the handshake happens anyway. On mobile, a network change (Wi-Fi↔LTE) during sleep makes the endpoint the server knows stale, and on CGNAT paths the "saving" turns into a timeout instead of a normal handshake. Full reasoning: [SPEC 020](../SPECS/TASKS/020-MULTI_WG_IDLE_BUFFER_HEAT/SPEC.md), section "ОТВЕРГНУТО: путь A".
+The +1 RTT cannot be removed. Waking with the crypto session intact (`BindUpdate` leaves the keys alone) was rejected for two reasons. A WireGuard session lives 120 s and is invalid past 180 s, while sleep lasts minutes, so the handshake happens anyway. On mobile, a network change (Wi-Fi↔LTE) during sleep makes the endpoint the server knows stale, and on CGNAT paths the "saving" turns into a timeout instead of a normal handshake. Full reasoning: [idle suspend of WireGuard endpoints](../SPECS/TASKS/020-MULTI_WG_IDLE_BUFFER_HEAT/SPEC.md), section "ОТВЕРГНУТО: путь A".
 
 Two frequent questions about waking:
 - **The attempt itself wakes, not its success.** The wake happens at dial entry, before anything is sent. If the connection then fails (target unreachable), the tunnel is already awake and will fall asleep again after its window. Any app whose traffic is routed into this tunnel wakes it; traffic going direct or through another channel does not.
@@ -154,7 +154,7 @@ A health-check probe is an ordinary dial through the node, so it wakes a sleepin
 
 An active `fastest` group probes every member each `interval` and wakes sleepers. These are upstream semantics: picking the best node requires measuring all of them. Where that cost matters, set `tolerance: false`: the group holds the working node and probes only it, so the other nodes sleep for as long as the held one answers.
 
-The hold has its own price: while the held node works, the group does not look for a faster one, and the delays of the other nodes in the UI stay as of the last full run. A held node that fails a probe or a "path is dead" dial moves the selection to the fastest live node; a manual test measures everyone and re-selects the fastest. Mode semantics: [lx-urltest.md](lx-urltest.md#holding-a-node-tolerance-false).
+The hold has its own price: while the held node works, the group does not look for a faster one, and the delays of the other nodes in the UI stay as of the last full run. A held node that fails a probe or collects penalties for failed connections moves the selection to the fastest live node; a manual test measures everyone and re-selects the fastest. Mode semantics: [lx-urltest.md](lx-urltest.md#holding-a-node-tolerance-false).
 
 `mode: failover` costs as much while the first node of the list is alive: one probe per `interval`. When the group sits lower in the list, each `interval` probes the current node and every node above it, and the nodes below are woken by single probes and retried connections only when the current node is silent or fails ([lx-urltest.md §4](lx-urltest.md#4-failover--first-live-node-in-list-order)).
 
@@ -225,8 +225,8 @@ Threshold coordination rules:
 
 Notes:
 - `pool_tolerance > 0` is discouraged on mobile: in that mode the group measures all candidates every cycle and wakes every sleeper outside the pool.
-- `persistent_keepalive` on peers is compatible with suspend: the timer is stopped while asleep, and keepalive noise does not block falling asleep (§4.6). An awake node with keepalive keeps waking the radio; that is the user's choice.
-- Without `lx.wg.idle.suspend` the whole feature is off (kill switch, zero overhead). It exists only in the mobile AAR (`with_lx_idle_suspend`); a desktop binary given this key fails fast at start with an explicit error.
+- `persistent_keepalive_interval` on peers is compatible with suspend: the timer is stopped while asleep, and keepalive noise does not block falling asleep (§4.6). An awake node with keepalive keeps waking the radio; that is the user's choice.
+- Without `lx.wg.idle.suspend` the whole feature is off (kill switch, zero overhead). It exists only in the mobile AAR (`with_lx_idle_suspend`); a desktop binary given this key starts, logs one warning and keeps its endpoints up (until 2026-12-13 it failed at start).
 
 ## 9. Sleep cuts no connections and keeps the bookkeeping intact
 
@@ -245,7 +245,7 @@ Notes:
 
 ## 11. Lazy build and the build budget keep devices from being built for nothing
 
-Suspend and teardown free an endpoint's memory once it has been idle. At start, though, a config with a dozen AWG nodes pays for all of them at once. Each device allocates its receive batches the moment it starts: 128 × 64 KiB per receive routine on Linux and Android, where the 64 KiB segments feed GRO. At the default that is 16.4 MiB per node (≈17.5 MB measured on lx.8, before SPEC 158). `lx.wg.buffers.read_datagram_count` lowers it in any build ([lx-block.md](lx-block.md)). Two keys keep devices from being built for nothing.
+Suspend and teardown free an endpoint's memory once it has been idle. At start, though, a config with a dozen AWG nodes pays for all of them at once. Each device allocates its receive batches the moment it starts: 128 × 64 KiB per receive routine on Linux and Android, where the 64 KiB segments feed GRO. At the default that is 16.4 MiB per node (≈17.5 MB measured on lx.8, before [queued packet buffers](../SPECS/TASKS/158-WG_QUEUED_PACKET_BUFFERS/SPEC.md)). `lx.wg.buffers.read_datagram_count` lowers it in any build ([lx-block.md](lx-block.md)). Two keys keep devices from being built for nothing.
 
 **`lx.wg.idle.lazy_build: true`** — endpoints start at level 3 (§5): the detour is resolved at start, as without the key, but the device and its netstack are not built. The first dial through the node (a user connection or a urltest probe) builds it along the same path a wake after teardown takes, and pays that cost once: the build plus the first handshake. A listen-mode endpoint (`listen_port`) is never lazy — nothing dials it. Requires `lx.wg.idle.suspend`.
 

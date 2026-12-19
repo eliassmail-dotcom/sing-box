@@ -561,7 +561,7 @@ open-source-референса WireSock, но вместо серверного 
   `dns`/`stun`/`sip` подтверждены приём движком, структурная валидность и
   `sing-box check`; полевой A/B не проводился.
 
-📖 [Подробные примеры](../SPECS/TASKS/009-WIRESOCK_MASQUERADE_PROFILES/EXAMPLES.md) —
+📖 [Подробные примеры](../SPECS/TASKS/009-WIRESOCK_MASQUERADE_PROFILES/EXAMPLES.ru.md) —
 полные конфиги по каждому профилю (включая Cloudflare WARP), генерируемый CPS для
 каждого и дословные ошибки валидации.
 
@@ -788,7 +788,7 @@ AmneziaWG делит параметры на серверные и клиент�
 - Всё это байт-совместимо с amneziawg-go v3.1 (коммит `b5928ef`, 2026-08-28): та же
   раскладка nonce/keystream, тот же порядок классификации, те же правила
   паддинга/хвостов. Проверено против живого сервера `protocol_version 3.1` —
-  [SPEC 080](../SPECS/TASKS/080-AWG3_HEADER_PROTECTION_TIMINGS/SPEC.md).
+  [защита заголовка и тайминги AWG3](../SPECS/TASKS/080-AWG3_HEADER_PROTECTION_TIMINGS/SPEC.ru.md).
 
 ---
 
@@ -823,7 +823,7 @@ AmneziaWG делит параметры на серверные и клиент�
 | `public_key` | string (base64) | ✅¹ | — | PKIX public key endpoint, DER (`x509.ParsePKIXPublicKey`, ECDSA) |
 | `ip` | string (CIDR) | ✅² | — | локальный IPv4 внутри туннеля; голый адрес → `/32` |
 | `ipv6` | string (CIDR) | ✅² | — | локальный IPv6 внутри туннеля; голый адрес → `/128` |
-| `tls` | object | — | — | стандартный outbound-блок TLS — `server_name`, `insecure`, `disable_sni`, `fragment`, `record_fragment`, `fragment_fallback_delay`, … Тот же контейнер, что у любого TLS-outbound |
+| `tls` | object | — | — | стандартный outbound-блок TLS — `server_name`, `insecure`, `disable_sni`, `fragment`, `record_fragment`, `fragment_fallback_delay`, … Тот же контейнер, что у любого TLS-outbound. Masque игнорирует на любом `vhttp`, с одной строкой предупреждения на узел: `alpn` (ALPN следует за `vhttp`), `utls`, `reality`, `ech`, `kernel_tx`, `kernel_rx` и `engine`, отличный от `go`; узел поднимается так, будто их нет |
 | `uri` | string | — | по профилю³ | CONNECT-IP request URI |
 | `mtu` | int | — | `1280` | MTU userspace-стека. На `h2` максимум `16000` (один IP-пакет = один HTTP/2 DATA frame). Узлы над masque (через `detour`, группу или на позиции `chain`) получают размер пакета под этот `mtu` автоматически: у туннелей — `mtu`, у hysteria2/tuic/hysteria — `initial_packet_size` и выключенный PMTUD (при 1280: 1232 для IPv6-сервера, 1252 для IPv4; [lx-block.ru.md](lx-block.ru.md#lxdetourmtu_align--выравнивание-mtu-и-размера-пакета-по-пути)). Внешний QUIC к серверу стартует с `mtu + 51` (кламп 1200…1452) |
 | `idle_timeout` | duration | — | наследует `lx.masque.idle_timeout`, иначе выкл | suspend туннеля после простоя (освобождает gVisor-стек, насосы и QUIC keepalive); следующий dial его пересобирает. Отсутствие ключа → глобальный `lx.masque.idle_timeout` ([lx-block.ru.md](lx-block.ru.md)); явный `0` или отрицательное держат узел поднятым при любом глобальном значении; включает только положительное значение |
@@ -1090,6 +1090,7 @@ Xray пока не прогонялось: путь на проводе свер
 | `public_key` | base64url, 32 байта | — | Публичный ключ X25519 сервера (Xray `publicKey`) |
 | `short_id` | hex, до 8 байт | — | Метка клиента (Xray `shortId`) |
 | `key_share` | `""` \| `"hybrid"` \| `"classical"` | `""` | Форма key share в ClientHello ([§5.2](#52-отпечатки-и-гибридный-key-share)) |
+| `client_version` | строка `"X.Y.Z"`, каждое число 0–255 | не задан = `26.3.27` | Версия клиента, которую сервер сравнивает со своими `minClientVer` / `maxClientVer`. Задавать только для сервера, где оператор выбрал другие границы, например `"0.0.1"`. Только цифры, без ведущих нулей |
 
 | `key_share` | ClientHello | Работает против |
 |---|---|---|
@@ -1121,7 +1122,7 @@ Xray ≥ v26.9.8 принимает только ClientHello с гибридны
 
 `AuthKey` считается по тому ключу, который выберет сервер: чистый X25519, если он
 есть в `key_share`, иначе X25519-часть гибрида. Версия клиента в session id —
-требуемый минимум.
+требуемый минимум `26.3.27`, если узел не задал `client_version`.
 
 Выбор задаётся на узле, потому что ядро не может выбрать между «сервер отвергнет» и «сеть
 потеряет»: в некоторых сетях двухсегментное гибридное приветствие теряется, а односегментное
@@ -1156,6 +1157,7 @@ Xray ≥ v26.9.8 принимает только ClientHello с гибридны
 | `short_id` длиннее 8 байт | `invalid short_id` |
 | `short_id` не hex | `decode short_id: …` |
 | `key_share` не из набора | `unknown reality key_share: X (expected "hybrid" or "classical")` |
+| `client_version` вне формата, включая `""` | `invalid reality client_version: "1.2" (expected three numbers from 0 to 255 separated by dots, without leading zeros, e.g. "26.3.27")` |
 | `key_share: "hybrid"` на отпечатке без гибрида (при рукопожатии) | `reality key_share "hybrid": fingerprint Edge 85 carries no X25519MLKEM768 key share` |
 | сервер отверг клиента (любая причина) | `reality verification failed` — это не ошибка конфига; разбор причин — [xray-protocols-explained §2.7](xray-protocols-explained.ru.md#27-типичные-отказы) |
 
@@ -1262,7 +1264,7 @@ TrustTunnel — протокол AdGuard VPN под лицензией Apache-2.
 `CONNECT _udp2` с кадрами датаграмм; все стримы узла идут в одной сессии. Outbound
 `trusttunnel` работает с официальным endpoint (`trusttunnel_endpoint`) и с нашим inbound;
 inbound `trusttunnel` обслуживает официальных клиентов и наш outbound. Фича:
-[018-TRUSTTUNNEL](../SPECS/FEATURES/018-TRUSTTUNNEL/FEATURE.ru.md).
+[TrustTunnel](../SPECS/FEATURES/018-TRUSTTUNNEL/FEATURE.ru.md).
 
 ## 6.2 Поля outbound
 

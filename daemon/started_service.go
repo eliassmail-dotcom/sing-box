@@ -535,10 +535,6 @@ func (s *StartedService) readStatus() *Status {
 }
 
 func (s *StartedService) SubscribeGroups(empty *emptypb.Empty, server grpc.ServerStreamingServer[Groups]) error {
-	return s.subscribeGroupsYC(server, false)
-}
-
-func (s *StartedService) subscribeGroupsYC(server grpc.ServerStreamingServer[Groups], summary bool) error {
 	err := s.waitForStarted(server.Context())
 	if err != nil {
 		return err
@@ -558,7 +554,7 @@ func (s *StartedService) subscribeGroupsYC(server grpc.ServerStreamingServer[Gro
 		s.serviceAccess.RLock()
 		var groups *Groups
 		if s.serviceStatus.Status == ServiceStatus_STARTED {
-			groups = s.readGroupsYC(summary, "")
+			groups = s.readGroupListLx() // lx: SPEC 168 §6.1 — the lean list
 		} else {
 			groups = &Groups{}
 		}
@@ -612,10 +608,6 @@ func (s *StartedService) subscribeGroupsYC(server grpc.ServerStreamingServer[Gro
 }
 
 func (s *StartedService) readGroups() *Groups {
-	return s.readGroupsYC(false, "")
-}
-
-func (s *StartedService) readGroupsYC(summary bool, only string) *Groups {
 	historyStorage := s.instance.urlTestHistoryStorage
 	boxService := s.instance
 	outbounds := boxService.outboundManager.Outbounds()
@@ -627,9 +619,6 @@ func (s *StartedService) readGroupsYC(summary bool, only string) *Groups {
 	}
 	var gs Groups
 	for _, iGroup := range iGroups {
-		if only != "" && iGroup.Tag() != only {
-			continue
-		}
 		var g Group
 		g.Tag = iGroup.Tag()
 		g.Type = iGroup.Type()
@@ -648,6 +637,13 @@ func (s *StartedService) readGroupsYC(summary bool, only string) *Groups {
 		if provider, hasUDP := iGroup.(interface{ SelectedUDPLx() string }); hasUDP {
 			g.SelectedUdp = provider.SelectedUDPLx()
 		}
+		// SPEC 168 — the tolerance, the hold, the interval, the state of the runs and
+		// the penalties of the members of a urltest group.
+		var penalties map[string]int32
+		if provider, isURLTest := iGroup.(urlTestStatusLx); isURLTest {
+			fillURLTestStatusLx(&g, provider)
+			penalties = provider.PenaltiesLx()
+		}
 		// lx:end lx_command
 		if boxService.cacheFile != nil {
 			if isExpand, loaded := boxService.cacheFile.LoadGroupExpand(g.Tag); loaded {
@@ -655,20 +651,7 @@ func (s *StartedService) readGroupsYC(summary bool, only string) *Groups {
 			}
 		}
 
-		all := iGroup.All()
-		g.ItemsTotal = int32(len(all))
-		if provider, ok := iGroup.(*group.URLTest); ok {
-			state := provider.ConnectionStatusYC()
-			g.PoolSize, g.Tolerance, g.Hold, g.IntervalSeconds = state.PoolSize, state.Tolerance, state.Hold, state.IntervalSeconds
-			if !summary {
-				g.CheckRunning, g.CheckForced, g.CheckUrgent = state.Running, state.Forced, state.Urgent
-				g.LastCheckTime, g.LastSwitchReason = state.LastCheckTime, state.LastSwitchReason
-			}
-		}
-		if summary {
-			all = groupPreviewYC(all, g.Selected, g.SelectedUdp)
-		}
-		for _, itemTag := range all {
+		for _, itemTag := range iGroup.All() {
 			itemOutbound, isLoaded := boxService.outboundManager.Outbound(itemTag)
 			if !isLoaded {
 				continue
@@ -681,11 +664,7 @@ func (s *StartedService) readGroupsYC(summary bool, only string) *Groups {
 				item.UrlTestTime = history.Time.Unix()
 				item.UrlTestDelay = int32(history.Delay)
 			}
-			if !summary {
-				if provider, ok := iGroup.(*group.URLTest); ok {
-					item.Penalties = provider.PenaltyForMemberYC(itemOutbound)
-				}
-			}
+			item.Penalties = penalties[itemTag] // lx: SPEC 168
 			g.Items = append(g.Items, &item)
 		}
 		// lx:begin lx_command
@@ -831,20 +810,6 @@ func (s *StartedService) SelectOutbound(ctx context.Context, request *SelectOutb
 	outboundGroup, isLoaded := boxService.outboundManager.Outbound(request.GroupTag)
 	if !isLoaded {
 		return nil, status.Error(codes.NotFound, "selector not found: "+request.GroupTag)
-	}
-	// LX command extension: reuse the existing SelectOutbound RPC without
-	// introducing a protobuf change. A reserved outbound tag is accepted only
-	// when groupTag names a URLTest group. The Strategy selector itself remains
-	// untouched, so clicking an already active mode changes its nested node.
-	if request.OutboundTag == group.LXNextNodeTag {
-		urlTest, ok := outboundGroup.(*group.URLTest)
-		if !ok {
-			return nil, status.Error(codes.InvalidArgument, "next-node command requires a URLTest group")
-		}
-		if _, err := urlTest.CycleNode(); err != nil {
-			return nil, status.Error(codes.FailedPrecondition, err.Error())
-		}
-		return &emptypb.Empty{}, nil
 	}
 	selector, isSelector := outboundGroup.(*group.Selector)
 	if !isSelector {

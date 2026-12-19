@@ -4,12 +4,15 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/sagernet/sing-box/log"
@@ -68,7 +71,7 @@ var commandLxd = &cobra.Command{
 	Short: "Run the sing-box-lx daemon: host the core in-process behind a reload-surviving control channel",
 	Long: `Run the sing-box-lx daemon: host the core in-process behind a reload-surviving control channel.
 
-Subcommands: client (mTLS enrollment), update (self-update, linux).
+Subcommands: client (mTLS enrollment), update (self-update, linux and macOS).
 daemon.json may list named root commands the launcher runs by name over
 /admin/commands, e.g. "commands": {"update": "/usr/bin/sing-box lxd update"}
 (docs-lx/lxd-daemon.md §8.5).`,
@@ -90,8 +93,8 @@ var commandLxdClient = &cobra.Command{
 // which the launcher runs by name (SPEC 128); by hand it prints the same lines.
 var commandLxdUpdate = &cobra.Command{
 	Use:   "update",
-	Short: "Update this binary to the latest release for its platform and restart the service (linux, root)",
-	Long: `Update this binary in place from the latest sing-box-lx release (linux, root).
+	Short: "Update this binary to the latest release for its platform and restart the service (linux, macOS)",
+	Long: `Update this binary in place from the latest sing-box-lx release (linux as root, macOS).
 
 Reads the release's SHA256SUMS, streams the archive of this binary's platform
 into <binary>.new, verifies the sum, checks that the new binary runs and
@@ -113,8 +116,14 @@ Exit codes: 0 updated or already up to date, 1 nothing changed, 2 rolled back,
 3 low-space rollback failed (the copies stay in the temp directory, the log
 says how to restore).
 
+macOS: the binary must be the one the launchd service runs (the root-owned
+copy of the system service as root, the LaunchAgent's own file otherwise);
+the restart is launchctl kickstart -k, the copy's sidecar follows the new
+binary, and there is no low-space mode.
+
 Expose it to the launcher as a named command in daemon.json:
   "commands": {"update": "/usr/bin/sing-box lxd update"}
+(--service=install on macOS writes this entry itself.)
 See docs-lx/lxd-daemon.md §8.5-8.6.`,
 	Args: cobra.NoArgs,
 	Run: func(cmd *cobra.Command, args []string) {
@@ -287,50 +296,149 @@ func lxdMain(cmd *cobra.Command) error {
 			return lxdServiceBody(cmd)
 		})
 	}
-	// A root launchd service must execute a root-owned copy (SPEC 100):
-	// refused here, before anything binds or boots, with the path, owner
-	// and mode in the message that launchd writes to lxd.log.
-	if err := lxd.CheckServiceExecutable(lxdAllowUnsafe, true); err != nil {
-		return err
+	// A start error a restart cannot fix waits under a service manager,
+	// checked again every minute, up to an hour (SPEC 183 §4.9); a stop
+	// ends the waiting at once.
+	waitCtx, stopWaiting := signal.NotifyContext(globalCtx, os.Interrupt, syscall.SIGTERM)
+	var daemonOptions lxd.Options
+	err := lxd.WaitStart(waitCtx, func() error {
+		var prepareErr error
+		daemonOptions, prepareErr = prepareLxd(cmd)
+		return prepareErr
+	})
+	stopWaiting()
+	if errors.Is(err, lxd.ErrStartStopped) {
+		return nil
 	}
-	daemonOptions, err := lxdDaemonOptions(cmd)
 	if err != nil {
 		return err
 	}
 	return lxd.Run(globalCtx, daemonOptions)
 }
 
-// lxdServiceBody prepares the daemon inside the SCM handler: daemon.json,
-// the log taken over, the self-check (strict here), libcronet pinned, the
-// working directory moved into the state dir — relative paths of the config
-// (cache.db, a tailscale state_directory) resolve there, not in System32
-// (SPEC 103 §4.2 p. 1).
-func lxdServiceBody(cmd *cobra.Command) (lxd.ServiceBody, error) {
+// prepareLxd is the start checks that a restart does not change: the state
+// directory (SPEC 183 §4.8), daemon.json, the daemon's directories and the
+// entry into core.dir.
+func prepareLxd(cmd *cobra.Command) (lxd.Options, error) {
+	// A root launchd service must execute a root-owned copy (SPEC 100):
+	// refused before anything binds or boots, with the path, owner and mode
+	// in the message that launchd writes to lxd.log.
+	if err := lxd.CheckServiceExecutable(lxdAllowUnsafe, true); err != nil {
+		return lxd.Options{}, err
+	}
+	if err := lxd.CheckStateDir(absPathOr(lxdStateDir)); err != nil {
+		return lxd.Options{}, err
+	}
 	daemonOptions, err := lxdDaemonOptions(cmd)
 	if err != nil {
-		return nil, err
+		return lxd.Options{}, err
 	}
-	daemonOptions.StateDir = absPathOr(daemonOptions.StateDir)
-	release := lxd.TakeOverLog(daemonOptions)
-	daemonOptions.LogTakenOver = true
-	fail := func(err error) (lxd.ServiceBody, error) {
-		if release != nil {
-			release()
-		}
-		return nil, err
+	daemonOptions = absDaemonPaths(daemonOptions)
+	if err = enterCoreDir(&daemonOptions); err != nil {
+		return lxd.Options{}, err
 	}
-	if err = lxd.CheckServiceExecutable(lxdAllowUnsafe, true); err != nil {
-		return fail(err)
+	return daemonOptions, nil
+}
+
+// absDaemonPaths makes the daemon's own paths absolute against the working
+// directory the process started in, before enterCoreDir leaves it: the state
+// dir, the log and the -c seed.
+func absDaemonPaths(options lxd.Options) lxd.Options {
+	options.StateDir = absPathOr(options.StateDir)
+	if options.LogFile != "" {
+		options.LogFile = absPathOr(options.LogFile)
 	}
-	if pinCronetLibrary != nil {
-		pinCronetLibrary()
+	if options.ConfigPath != "" {
+		options.ConfigPath = absPathOr(options.ConfigPath)
 	}
-	if err = os.Chdir(daemonOptions.StateDir); err != nil {
-		return fail(E.Cause(err, "lxd: enter the state directory"))
+	return options
+}
+
+// enterCoreDir prepares the daemon's directories from daemon.json and moves
+// the process into core.dir, on every system and in every mode (console,
+// procd, systemd, launchd, the Windows SCM): the core resolves a relative
+// path of its config (cache_file's cache.db, log.output, a rule set) against
+// the working directory, which under a service manager is "/" or System32
+// (SPEC 180 §4). Directories that overlap refuse the start; a core.dir that
+// is not trusted is not entered, and the core does not start until it is
+// fixed (SPEC 183 §4.6).
+func enterCoreDir(options *lxd.Options) error {
+	fileConfig, _, err := lxd.LoadDaemonConfig(options.StateDir)
+	if err != nil {
+		return err
 	}
+	if err = lxd.PrepareDaemonDirs(options, fileConfig); err != nil {
+		return err
+	}
+	lxd.EnterCoreDir(options)
+	return nil
+}
+
+// lxdServiceBody prepares the daemon inside the SCM handler: daemon.json,
+// the log taken over, the self-check (strict here), libcronet pinned, the
+// working directory moved into core.dir like on every other system —
+// relative paths of the config resolve there, not in System32 (SPEC 180 §4).
+func lxdServiceBody(cmd *cobra.Command) (lxd.ServiceBody, error) {
+	// The start checks run inside the body, after the service reported
+	// Running: a start error a restart cannot fix waits there, checked again
+	// every minute, up to an hour (SPEC 183 §4.9), and the SCM's Stop ends
+	// the waiting. The log is taken over as soon as daemon.json is read, the
+	// service's default log file before that, so a refusal lands in lxd.log.
 	return func(ctx context.Context) error {
-		if release != nil {
-			defer release()
+		var (
+			release       func()
+			fromConfig    bool
+			pinned        bool
+			daemonOptions lxd.Options
+		)
+		defer func() {
+			if release != nil {
+				release()
+			}
+		}()
+		// A refusal before daemon.json is read goes to the service's default
+		// log file, not nowhere: the service shows Running while it waits.
+		defaultLog := func(err error) error {
+			if release == nil && !fromConfig {
+				release = lxd.TakeOverLog(lxd.Options{StateDir: absPathOr(lxdStateDir), LogFile: lxd.ServiceDefaultLogFile()})
+			}
+			return err
+		}
+		err := lxd.WaitStart(ctx, func() error {
+			if err := lxd.CheckServiceExecutable(lxdAllowUnsafe, true); err != nil {
+				return defaultLog(err)
+			}
+			if err := lxd.CheckStateDir(absPathOr(lxdStateDir)); err != nil {
+				return defaultLog(err)
+			}
+			options, err := lxdDaemonOptions(cmd)
+			if err != nil {
+				return defaultLog(err)
+			}
+			options = absDaemonPaths(options)
+			if !fromConfig {
+				if release != nil {
+					release()
+				}
+				release = lxd.TakeOverLog(options)
+				fromConfig = true
+			}
+			options.LogTakenOver = true
+			if pinCronetLibrary != nil && !pinned {
+				pinCronetLibrary()
+				pinned = true
+			}
+			if err = enterCoreDir(&options); err != nil {
+				return err
+			}
+			daemonOptions = options
+			return nil
+		})
+		if errors.Is(err, lxd.ErrStartStopped) {
+			return nil
+		}
+		if err != nil {
+			return err
 		}
 		// The SCM handler's ctx only carries the stop: the core needs the
 		// service registry of globalCtx, like the console path in lxdMain.
@@ -380,16 +488,36 @@ func lxdDaemonOptions(cmd *cobra.Command) (lxd.Options, error) {
 		Hooks:                       fileConfig.Hooks,
 		TailscaleStateRetentionDays: fileConfig.TailscaleStateRetentionDays,
 		TaildropRetentionDays:       fileConfig.TaildropRetentionDays,
+		TailscaleStateGCOff:         !fileConfig.StateGCEnabled(),
+		CoreLogMaxSizeMB:            fileConfig.CoreLogMaxSizeMB,
+		CoreLogMaxBackups:           fileConfig.CoreLogMaxBackups,
+		CoreLogMaxAgeHours:          fileConfig.CoreLogMaxAgeHours,
+	}
+	// The old flat daemon.json is converted in memory now and written in
+	// sections once the core has started (SPEC 180 §7). The copy is read
+	// again: fileConfig carries the dev default address.
+	if fileConfig.Converted() {
+		converted, _, loadErr := lxd.LoadDaemonConfig(lxdStateDir)
+		if loadErr == nil {
+			daemonOptions.ConvertedConfig = &converted
+			for _, dropped := range converted.Dropped {
+				daemonOptions.StartWarnings = append(daemonOptions.StartWarnings, "lxd: daemon.json: "+dropped)
+			}
+		}
 	}
 	// The rotated log file exists only for an installed daemon (daemon.json
 	// present): a fileless dev run keeps its terminal, and Run additionally
 	// skips the redirect when stdout is a TTY even here.
 	if installed {
 		daemonOptions.LogFile = lxd.DefaultLogPath(lxdStateDir)
-		// daemon.json's log_file overrides the derived path (e.g. tmpfs on an
-		// OpenWrt router). Absolute because a service unit runs with cwd "/".
+		// daemon.log.file overrides the derived path (e.g. tmpfs on an
+		// OpenWrt router); a relative one is taken from the state dir
+		// (SPEC 180 §2), the old log_file arrives absolute already.
 		if fileConfig.LogFile != "" {
-			daemonOptions.LogFile = absPathOr(fileConfig.LogFile)
+			daemonOptions.LogFile = fileConfig.LogFile
+			if !filepath.IsAbs(daemonOptions.LogFile) {
+				daemonOptions.LogFile = filepath.Join(absPathOr(lxdStateDir), daemonOptions.LogFile)
+			}
 		}
 		daemonOptions.LogMaxSizeMB = fileConfig.LogMaxSizeMB
 		daemonOptions.LogMaxBackups = fileConfig.LogMaxBackups
@@ -503,7 +631,7 @@ func runServiceAction(cmd *cobra.Command) error {
 		// materializes (free-port scan, generated secret). The connection
 		// flags no longer exist on this command at all, so cobra rejects them
 		// at parse time ("unknown flag") — nothing to re-check here.
-		config, err := prepareServiceConfig(stateDir, userScope)
+		config, err := prepareServiceConfig(stateDir, userScope, execDir)
 		if err != nil {
 			return err
 		}
@@ -629,7 +757,7 @@ func firstFreeLoopbackAddr(start, tries int) (string, error) {
 //     (launchers pair with certificates).
 //   - secret: kept if present, generated otherwise — the daemon owns its
 //     credential.
-func prepareServiceConfig(stateDir string, userScope bool) (lxd.DaemonConfig, error) {
+func prepareServiceConfig(stateDir string, userScope bool, execDir string) (lxd.DaemonConfig, error) {
 	// Same privilege requirement as the service write below, checked first so
 	// the operator gets the actionable message before any disk mutation.
 	if !userScope && !lxd.ServiceActionPrivileged() {
@@ -665,7 +793,24 @@ func prepareServiceConfig(stateDir string, userScope bool) (lxd.DaemonConfig, er
 			return lxd.DaemonConfig{}, err
 		}
 	}
-	if err = lxd.SaveDaemonConfig(stateDir, config); err != nil {
+	// macOS: the launcher's Update button runs the core's own updater on the
+	// binary the service runs (SPEC 129 §2.8); an operator's own "update" stays.
+	if command := lxd.ServiceUpdateCommand(userScope, execDir); command != "" {
+		if _, set := config.Commands["update"]; !set {
+			if config.Commands == nil {
+				config.Commands = make(map[string]string)
+			}
+			config.Commands["update"] = command
+		}
+	}
+	// An old flat file is converted with its .bak (SPEC 180 §7.1); install
+	// writes only the sectioned form.
+	if config.Converted() {
+		err = lxd.WriteConvertedDaemonConfig(stateDir, config)
+	} else {
+		err = lxd.SaveDaemonConfig(stateDir, config)
+	}
+	if err != nil {
 		return lxd.DaemonConfig{}, err
 	}
 	return config, nil

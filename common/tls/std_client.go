@@ -252,7 +252,7 @@ func newSTDClient(ctx context.Context, logger logger.ContextLogger, serverAddres
 		recordFragment:        options.RecordFragmentEnabled(), // lx: SPEC 156
 		spoof:                 spoof,
 		spoofMethod:           spoofMethod,
-		fragmentChosen:        options.FinalMaskFragment != nil || options.Fragment || options.RecordFragment != nil, // lx: SPEC 060
+		fragmentChosen:        options.FinalMaskFragment != nil || options.Fragment || options.RecordFragment != nil,
 		finalMask:             options.FinalMaskFragment,
 	}
 	config.SetServerName(serverName)
