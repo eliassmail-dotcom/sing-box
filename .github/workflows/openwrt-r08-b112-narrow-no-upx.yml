@@ -1,37 +1,54 @@
-name: R08 OpenWrt B107 narrow no-UPX core
+name: R08 OpenWrt B112 narrow no-UPX core
 on:
   push:
     branches:
-      - build/openwrt-r08-b107-narrow-no-upx
+      - build/openwrt-r08-b112-narrow-no-upx
   workflow_dispatch:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
-  group: r08-b107-narrow-no-upx
+  group: r08-b112-narrow-no-upx
   cancel-in-progress: false
 
 jobs:
+  verify-core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Require exact green B112 core gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo=eliassmail-dotcom/sing-box
+          run=50244349790
+          sha=08d8b23e1d39e6070cec37c5791d12766f64eeca
+          gh api "repos/$repo/actions/runs/$run" | jq -e --arg sha "$sha" '.head_sha == $sha and .name == "B112 core regression and WireGuard recovery"'
+          gh run watch "$run" --repo "$repo" --exit-status --interval 20
+          gh api "repos/$repo/actions/runs/$run" | jq -e --arg sha "$sha" '.head_sha == $sha and .conclusion == "success"'
   build:
+    needs: verify-core
     runs-on: ubuntu-latest
     timeout-minutes: 75
     env:
       GOTOOLCHAIN: local
       GOFLAGS: -mod=readonly
       TAGS: with_quic,with_utls,badlinkname,tfogo_checklinkname0,with_xhttp,with_lx_chain,with_clash_api
-      CORE_SOURCE_SHA: bf88207acf85273619c367de2d5433f6079e026f
-      CORE_VERSION: 1.14.8-xv-b107-r08-narrow
+      CORE_SOURCE_SHA: 08d8b23e1d39e6070cec37c5791d12766f64eeca
+      CORE_VERSION: 1.14.8-xv-b112-r08-narrow
     steps:
-      - name: Checkout pinned B107 build definitions
+      - name: Checkout pinned B112 build definitions
         uses: actions/checkout@v5
         with:
           path: builder
 
-      - name: Checkout exact B107 source
+      - name: Checkout exact B112 source
         uses: actions/checkout@v5
         with:
-          ref: bf88207acf85273619c367de2d5433f6079e026f
+          ref: 08d8b23e1d39e6070cec37c5791d12766f64eeca
           path: source
 
       - name: Set up Go
@@ -40,7 +57,7 @@ jobs:
           go-version: '1.26.11'
           cache: false
 
-      - name: Verify B107 source and import accepted R05 narrow registry
+      - name: Verify B112 source and import accepted R05 narrow registry
         working-directory: source
         run: |
           set -euxo pipefail
@@ -61,13 +78,13 @@ jobs:
           set -euxo pipefail
           go test -tags "$TAGS" ./protocol/group ./adapter/outbound ./common/tls
 
-      - name: B107 DNS UDP pool-reset and HTTP2 regressions
+      - name: B112 DNS UDP pool-reset and HTTP2 regressions
         working-directory: source
         run: |
           set -euxo pipefail
-          CGO_ENABLED=1 go test -race -count=1 -timeout=15m -ldflags '-checklinkname=0' -tags "$TAGS" ./dns/... ./transport/v2rayhttp/...
+          CGO_ENABLED=1 go test -race -count=1 -timeout=15m -ldflags '-checklinkname=0' -tags "$TAGS" ./dns/... ./transport/v2rayhttp/... ./transport/v2raygrpclite/...
           CGO_ENABLED=1 go test -race -count=20 -timeout=5m -ldflags '-checklinkname=0' -tags "$TAGS" ./dns/transport/ -run '^TestLxUDP(Reset|Close)UnderInFlightQuery$'
-          CGO_ENABLED=1 go test -race -count=20 -timeout=5m -ldflags '-checklinkname=0' -tags "$TAGS" ./transport/v2rayhttp/ -run '^TestB107'
+          CGO_ENABLED=1 go test -race -count=20 -timeout=5m -ldflags '-checklinkname=0' -tags "$TAGS" ./transport/v2rayhttp/ -run '^TestB110'
 
       - name: Build static ARM64 narrow core without UPX
         working-directory: source
@@ -80,6 +97,7 @@ jobs:
           if readelf -d dist/sing-box | grep -q NEEDED; then echo "dynamic library dependency found"; exit 1; fi
           if readelf -S dist/sing-box | grep -Eq 'UPX[01]'; then echo "UPX sections found in no-UPX candidate"; exit 1; fi
           go version -m dist/sing-box > dist/GO-BUILD-INFO.txt
+          grep -E 'github.com/klauspost/compress[[:space:]]+v1\.20\.5([[:space:]]|$)' dist/GO-BUILD-INFO.txt
           printf 'binary_bytes=%s\n' "$(stat -c %s dist/sing-box)" > dist/SIZES.txt
           printf 'core=%s\nsource_repo=https://github.com/eliassmail-dotcom/sing-box\ntags=%s\nvariant=narrow-no-upx\nversion=%s\ntarget=linux/arm64\nopenwrt_arch=aarch64_cortex-a53\n' "$CORE_SOURCE_SHA" "$TAGS" "$CORE_VERSION" > dist/BUILD-MANIFEST.txt
           printf 'UPX not used; binary is an unpacked static ELF.\n' > dist/UPX-VERSION.txt
@@ -94,7 +112,7 @@ jobs:
           grep -F "$CORE_VERSION" dist/VERSION.txt
           python3 openwrt-ram/fixture.py qemu dist/sing-box
 
-      - name: Verify and package exact B107 candidate
+      - name: Verify and package exact B112 candidate
         working-directory: source
         run: |
           set -euxo pipefail
@@ -102,7 +120,7 @@ jobs:
           python3 - <<'PY'
           import hashlib, pathlib, zipfile
           root = pathlib.Path("dist")
-          archive = root / "xvcore-r08-b107-narrow-no-upx.zip"
+          archive = root / "xvcore-r08-b112-narrow-no-upx.zip"
           names = ["BUILD-MANIFEST.txt", "SHA256SUMS", "SIZES.txt", "UPX-VERSION.txt", "sing-box"]
           with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_STORED) as z:
               for name in names:
@@ -113,7 +131,7 @@ jobs:
               assert binary[:5] == b"\x7fELF\x02"
               assert binary[18:20] == b"\xb7\x00"
               manifest = dict(line.split("=", 1) for line in z.read("BUILD-MANIFEST.txt").decode().splitlines() if "=" in line)
-              assert manifest["core"] == "bf88207acf85273619c367de2d5433f6079e026f"
+              assert manifest["core"] == "08d8b23e1d39e6070cec37c5791d12766f64eeca"
               assert manifest["variant"] == "narrow-no-upx"
               assert len(binary) == int(dict(line.split("=",1) for line in z.read("SIZES.txt").decode().splitlines())["binary_bytes"])
           sha = hashlib.sha256(archive.read_bytes()).hexdigest()
@@ -122,7 +140,7 @@ jobs:
           print(f"candidate_binary_bytes={len(binary)}")
           PY
           {
-            echo "## R08 B107 narrow no-UPX candidate"
+            echo "## R08 B112 narrow no-UPX candidate"
             echo ""
             echo "- Source commit: $CORE_SOURCE_SHA"
             echo "- Variant: narrow-no-UPX"
@@ -134,11 +152,12 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: xvcore-r08-b107-narrow-no-upx
+          name: xvcore-r08-b112-narrow-no-upx
           path: |
-            source/dist/xvcore-r08-b107-narrow-no-upx.zip
+            source/dist/xvcore-r08-b112-narrow-no-upx.zip
             source/dist/BUILD-MANIFEST.txt
             source/dist/SIZES.txt
             source/dist/ARTIFACT-SHA256.txt
+            source/dist/GO-BUILD-INFO.txt
           if-no-files-found: error
           retention-days: 30
