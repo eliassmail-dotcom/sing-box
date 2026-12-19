@@ -30,7 +30,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git merge-base 08d8b23e1d39e6070cec37c5791d12766f64eeca HEAD)" = 08d8b23e1d39e6070cec37c5791d12766f64eeca
-          mapfile -t files < <(git diff --name-only 08d8b23e1d39e6070cec37c5791d12766f64eeca HEAD -- '*.go')
+          mapfile -t files < <(git diff --name-only --diff-filter=ACMR 08d8b23e1d39e6070cec37c5791d12766f64eeca HEAD -- '*.go')
           if (("${#files[@]}")); then
             gofmt -d "${files[@]}"
             test -z "$(gofmt -l "${files[@]}")"
