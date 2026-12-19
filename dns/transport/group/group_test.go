@@ -300,9 +300,16 @@ func TestSurvivalSuccessRestoresService(t *testing.T) {
 	// Survival attempts rotate; within two queries one lands on a,
 	// SUCCEEDS, and a's errors are erased — service restored.
 	var response *mDNS.Msg
-	for i := 0; i < 2 && response == nil; i++ {
+	// The rotation is deterministic only when the error stamps differ: a full tie is
+	// broken randomly (leastDirtyLocked), and on coarse clocks (Windows ticks are
+	// ~15ms) consecutive failures can share one stamp. A short pause after a failed
+	// attempt lets the refreshed stamp move past the old one, so the oldest-error rule
+	// then lands on the recovered server within the next attempt.
+	for i := 0; i < 6 && response == nil; i++ {
 		if resp, err := group.Exchange(context.Background(), testQuery()); err == nil {
 			response = resp
+		} else {
+			time.Sleep(25 * time.Millisecond)
 		}
 	}
 	require.NotNil(t, response, "survival must find the recovered server within the rotation")
