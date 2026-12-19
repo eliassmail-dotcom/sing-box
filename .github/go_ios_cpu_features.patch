@@ -18,11 +18,11 @@
 --- a/src/internal/cpu/cpu_arm64_other.go
 +++ b/src/internal/cpu/cpu_arm64_other.go
 @@ -2,7 +2,7 @@
+ // Copyright 2020 The Go Authors. All rights reserved.
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
  
--//go:build arm64 && !linux && !freebsd && !android && (!darwin || ios) && !openbsd
-+//go:build arm64 && !linux && !freebsd && !android && !darwin && !openbsd
+-//go:build arm64 && !linux && !freebsd && !android && (!darwin || ios) && !openbsd && !windows
++//go:build arm64 && !linux && !freebsd && !android && !darwin && !openbsd && !windows
  
  package cpu
- 
