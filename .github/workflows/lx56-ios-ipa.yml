@@ -1,0 +1,463 @@
+name: LX56 iOS IPA from green integration gate
+on:
+  push:
+    branches: [build/lx56-ios]
+    paths: ['.github/workflows/lx56-ios-ipa.yml']
+  workflow_dispatch:
+concurrency:
+  group: lx56-ios-ipa
+  cancel-in-progress: false
+permissions:
+  contents: read
+  actions: read
+env:
+  APPLE_SHA: fd9e1ae3dee3f8abc2ba0804a800f5b055d579c0
+  CORE_SHA: cd4d0bf06650cea0b221d3fbfa3be4aa35971213
+  GATE_RUN: '50475959618'
+  UPSTREAM_SYNC_SHA: 8de4c89bf73c1eb997033e650b847a43beea4250
+  APPLE_TAGS: with_gvisor,with_quic,with_wireguard,with_utls,with_naive_outbound,http2legacy,badlinkname,tfogo_checklinkname0,with_xhttp,with_awg,with_lx_command,with_lx_chain,with_lx_idle_suspend,with_openvpn,with_openconnect,with_trusttunnel,with_lx_impair,with_tailscale,ts_omit_logtail,ts_omit_ssh,ts_omit_drive,ts_omit_taildrop,ts_omit_webclient,ts_omit_doctor,ts_omit_capture,ts_omit_kube,ts_omit_aws,ts_omit_synology,ts_omit_bird,with_dhcp,grpcnotrace,with_clash_api
+jobs:
+  verify-core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Require exact green LX56 core gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo=eliassmail-dotcom/sing-box
+          test "$(gh api repos/$repo/actions/runs/$GATE_RUN --jq .head_sha)" = "$CORE_SHA"
+          test "$(gh api repos/$repo/actions/runs/$GATE_RUN --jq .name)" = "LX56 core integration regression"
+          gh run watch "$GATE_RUN" --repo "$repo" --exit-status --interval 20
+          test "$(gh api repos/$repo/actions/runs/$GATE_RUN --jq .conclusion)" = success
+  verify-settings:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: eliassmail-dotcom/sing-box-for-apple
+          ref: ${{ env.APPLE_SHA }}
+          fetch-depth: 0
+          path: apple
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Shared generator parity and existing policy tests
+        working-directory: apple
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APPLE_SHA"
+          node --test scripts/test_cs2_policy.mjs scripts/test_cs2_topology.mjs scripts/test_cs2_resources.mjs scripts/test_cs2_aggregate.mjs
+          node scripts/test_local_generator_v2.mjs
+          node --test scripts/test_b109_effective_graph.mjs
+      - name: Verify SVC-001 Claude preset source contract
+        working-directory: apple
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          bundle = Path('ApplicationLibrary/LocalGenerator/LocalGeneratorBundle.swift').read_text()
+          settings = Path('ApplicationLibrary/LocalGenerator/CS01Settings.swift').read_text()
+          catalog = Path('ApplicationLibrary/LocalGenerator/CS01Catalog.swift').read_text()
+          ui = Path('ApplicationLibrary/Views/Setting/CS01SubscriptionView.swift').read_text()
+          variables = Path('ApplicationLibrary/Views/Setting/StudioLocalVariablesView.swift').read_text()
+          for marker in ('"anthropic-claude"', 'CLAUDE_NODES', 'NO_CLAUDE_NODES_MATCHED', 'CLAUDE_NODES_NOT_CONFIGURED'):
+              assert marker in bundle, marker
+          for marker in ('CLAUDE_NODES', 'claudeNameParts'):
+              assert marker in settings, marker
+          for marker in ('claude:', 'claudeNameParts(variables[pair.0])'):
+              assert marker in catalog, marker
+          for marker in ('case .claude', 'Anthropic / Claude', 'claudePresetSelection'):
+              assert marker in ui, marker
+          assert 'CLAUDE_NODES' in variables
+          print('SVC-001 Claude preset source contract verified')
+          PY
+      - name: Check settings implementation syntax and transaction contract
+        working-directory: apple
+        run: |
+          set -euo pipefail
+          if command -v swiftc >/dev/null; then
+            swiftc -typecheck Library/Network/LXEffectiveGraph.swift
+            swiftc -frontend -parse Library/Network/LXEffectiveGraph.swift ApplicationLibrary/Views/Setting/StudioEffectiveGraphEditor.swift SFUnitTests/B109EffectiveGraphTests.swift Library/Network/LXProfileOverrides.swift Library/Database/Profile+Update.swift Library/Database/ProfileManager.swift ApplicationLibrary/Views/Dashboard/Cards/ProfilePickerSheet.swift ApplicationLibrary/Views/Setting/ConfigStudioView.swift ApplicationLibrary/Views/Setting/SettingView.swift ApplicationLibrary/Views/Setting/LocalGeneratorView.swift SFUnitTests/LXProfileOverridesTests.swift ApplicationLibrary/Views/Setting/CS01SubscriptionView.swift ApplicationLibrary/LocalGenerator/CS01Catalog.swift ApplicationLibrary/LocalGenerator/LocalGeneratorEngine.swift SFUnitTests/CS01CatalogTests.swift SFUnitTests/CS012FoundationTests.swift
+          fi
+          python3 - <<'PY'
+          from pathlib import Path
+          s=Path('Library/Network/LXProfileOverrides.swift').read_text()
+          v=Path('ApplicationLibrary/Views/Setting/ConfigStudioView.swift').read_text()
+          u=Path('Library/Database/Profile+Update.swift').read_text()
+          g=Path('ApplicationLibrary/Views/Setting/LocalGeneratorView.swift').read_text()
+          assert 'public var studioEdits:' in s and 'resolvedValue(for edit:' in s
+          e=Path('ApplicationLibrary/Views/Setting/StudioEffectiveGraphEditor.swift').read_text()
+          assert 'StudioEffectiveProfileView()' in v and 'profile.readAsync()' in e
+          assert 'LXEffectiveGraph.edits' in e and 'LibboxCheckConfig(candidate,&validationError)' in e and 'profile.onProfileUpdated()' in e
+          assert 'StudioProfileSettingsView()' in e and 'StudioEffectiveSourceView' in e
+          assert 'CS01WorkspaceView()' in v and 'LXRuntimeSettingsView()' in v
+          assert 'LibboxCheckConfig(candidate, &error)' in v and 'profile.onProfileUpdated()' in v
+          assert 'LXProfileOverrides.apply(remoteContent' in u and 'validateProfileSettings(json, profileID:' in g
+          print('CS2.1 transaction source contract verified')
+          PY
+  libbox:
+    needs: [verify-core, verify-settings]
+    runs-on: xcode-27
+    timeout-minutes: 75
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: cd4d0bf06650cea0b221d3fbfa3be4aa35971213
+          fetch-depth: 1
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Verify reviewed LX56 source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CORE_SHA"
+          test "$(cat go.version)" = "go1.27.5"
+          git rev-parse HEAD^{tree} > "$RUNNER_TEMP/ios-core-tree.txt"
+      - name: Compile with production Apple tags
+        shell: bash
+        env:
+          GOFLAGS: -mod=readonly
+        run: |
+          set -euxo pipefail
+          go build -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./...
+      - name: Darwin core regression with production Apple tags
+        shell: bash
+        env:
+          GOFLAGS: -mod=readonly
+        run: |
+          set -euxo pipefail
+          go test -race -count=1 -timeout=30m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./common/tls/... ./common/urltest/... ./protocol/group/... ./dns/... ./transport/wireguard/... ./experimental/libbox/...
+          go test -race -count=20 -timeout=10m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./protocol/group/ -run '^(TestB105|TestRRCov_fillKeepsTheSlotOfAnAnswerOfTheBatch)'
+          go test -race -count=20 -timeout=5m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./dns/transport/ -run '^TestLxUDP(Reset|Close)UnderInFlightQuery$'
+          go test -race -count=20 -timeout=5m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./transport/v2rayhttp/ -run '^TestB107'
+          go mod verify
+          git diff --exit-code
+      - name: Build device and simulator Libbox
+        shell: bash
+        run: |
+          set -euxo pipefail
+          .github/patch_go_for_ios.sh
+          make lib_install
+          export PATH="$PATH:$(go env GOPATH)/bin"
+          go run ./cmd/internal/build_libbox -target apple -platform ios/arm64,iossimulator/arm64
+          test -s Libbox.xcframework/ios-arm64/Libbox.framework/Libbox
+          test -s Libbox.xcframework/ios-arm64-simulator/Libbox.framework/Libbox
+          mkdir -p dist
+          ditto -c -k --sequesterRsrc --keepParent Libbox.xcframework dist/Libbox.xcframework.zip
+          cp "$RUNNER_TEMP/ios-core-tree.txt" dist/
+          printf '%s\n' "$UPSTREAM_SYNC_SHA" > dist/upstream-sync-commit.txt
+          printf '%s\n' "$CORE_SHA" > dist/core-source-commit.txt
+          (cd dist && shasum -a 256 Libbox.xcframework.zip > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lx56-ios-libbox
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+  build:
+    needs: [verify-core, verify-settings, libbox]
+    runs-on: xcode-27
+    timeout-minutes: 85
+    env:
+      CORE_FRAMEWORK_RUN: ${{ github.run_id }}
+    steps:
+      - name: Require exact compatible ARM64 Xcode and iOS SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test -d /Applications/Xcode_27.1.app/Contents/Developer
+          export DEVELOPER_DIR=/Applications/Xcode_27.1.app/Contents/Developer
+          xcodebuild -version
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.1
+          xcrun simctl list runtimes available
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v5
+        with:
+          repository: eliassmail-dotcom/sing-box-for-apple
+          ref: ${{ env.APPLE_SHA }}
+          fetch-depth: 0
+          submodules: recursive
+          path: apple
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Pinned alpha.66 regression and CS-01 policy tests
+        working-directory: apple
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APPLE_SHA"
+          node --test scripts/test_cs2_policy.mjs scripts/test_cs2_topology.mjs scripts/test_cs2_resources.mjs scripts/test_cs2_aggregate.mjs
+          node scripts/test_local_generator_v2.mjs
+          node --test scripts/test_b109_effective_graph.mjs
+      - name: Verify SVC-001 Claude preset source contract
+        working-directory: apple
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          bundle = Path('ApplicationLibrary/LocalGenerator/LocalGeneratorBundle.swift').read_text()
+          settings = Path('ApplicationLibrary/LocalGenerator/CS01Settings.swift').read_text()
+          catalog = Path('ApplicationLibrary/LocalGenerator/CS01Catalog.swift').read_text()
+          ui = Path('ApplicationLibrary/Views/Setting/CS01SubscriptionView.swift').read_text()
+          variables = Path('ApplicationLibrary/Views/Setting/StudioLocalVariablesView.swift').read_text()
+          for marker in ('"anthropic-claude"', 'CLAUDE_NODES', 'NO_CLAUDE_NODES_MATCHED', 'CLAUDE_NODES_NOT_CONFIGURED'):
+              assert marker in bundle, marker
+          for marker in ('CLAUDE_NODES', 'claudeNameParts'):
+              assert marker in settings, marker
+          for marker in ('claude:', 'claudeNameParts(variables[pair.0])'):
+              assert marker in catalog, marker
+          for marker in ('case .claude', 'Anthropic / Claude', 'claudePresetSelection'):
+              assert marker in ui, marker
+          assert 'CLAUDE_NODES' in variables
+          print('SVC-001 Claude preset source contract verified')
+          PY
+      - name: Verify compact Config Studio preserves existing functions
+        working-directory: apple
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          s = Path('ApplicationLibrary/Views/Setting/CS01SubscriptionView.swift').read_text()
+          workspace = s[s.index('struct CS01WorkspaceView: View'):s.index('private struct CS01SourceEditor: View')]
+          catalog = s[s.index('struct CS01CatalogView: View'):s.index('struct CS01ClassificationView: View')]
+          assert 'Section("Подписки")' in workspace
+          assert 'sourceRow(' in workspace and 'openSource(settings.active)' in workspace and 'openSource(other)' in workspace
+          assert 'NavigationLink(isActive: $showCatalog)' in workspace
+          assert 'CS01Counts(' not in workspace
+          assert 'CS01Counts(summary: summary' in catalog and 'DisclosureGroup(isExpanded: $showSourceDetails)' in catalog
+          for action in ('Обновить подписку','Настройки источника','Фильтрация подписки','Правила классификации','Архив узлов','Восстановить встроенную политику','Удалить подписку'):
+              assert action in catalog, action
+          for marker in ('case .white: "W"','case .russia: "R"','case .gemini: "G"','Text("T")','CS01Badge(category: c','Пользовательские метки','Технический паспорт','История','occurrenceOnly: occurrence','CS01LogicalView','CS01ArchiveView'):
+              assert marker in s, marker
+          assert 'session.occurrences(row).contains { c.matches($0) }' in catalog
+          assert 'peers.contains(where: { c.matches($0) })' in catalog
+          assert 'cs01.classification.open' in catalog and 'tags.insert("Основные", at: 0)' in catalog
+          assert 'Section("Группы генератора")' in s and 'scopeKey: "pool:" + pool.rawValue' in s
+          assert 'scopeKey: "base"' in s and 'scopeKey: "technical"' in s
+          print('Compact navigation and preserved UI surface contract verified')
+          PY
+      - name: Verify direct catalog apply contract
+        working-directory: apple
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          s = Path('ApplicationLibrary/Views/Setting/CS01SubscriptionView.swift').read_text()
+          g = Path('ApplicationLibrary/Views/Setting/LocalGeneratorView.swift').read_text()
+          assert 'cs01.catalog.apply' in s and 'Применить изменения' in s and 'recipe.needsApply(signature)' in s
+          assert 'recipe.sourceID == session.sourceID' in s
+          apply = g[g.index('static func applyCatalogPolicy('):g.index('private static func replaceGeneratedProfile(')]
+          for marker in ('recipe.sourceID == sourceID','store.lastSnapshotDigest == CS01Store.snapshotDigest(raw)','signature == expectedSignature','validateGraph(json, query: recipe.query) == true','start: false','restoreBytes(before[2], to: recipeURL)'):
+              assert marker in apply, marker
+          assert 'loadSource(' not in apply and 'freshOnly:' not in apply
+          assert 'startIfDisconnected: start' in g
+          print('Pinned-source apply, validation, rollback and no-autostart contract verified')
+          PY
+      - name: Check next-node control contract
+        working-directory: apple
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          node = Path('WidgetExtension/NextNodeControl.swift').read_text()
+          assert 'ControlWidgetToggle(' in node
+          assert 'NextNodeControlIntent: SetValueIntent' in node
+          assert 'arrow.triangle.2.circlepath' in node
+          assert 'try await WidgetTunnelControl.changeNode()' in node
+          assert 'NextNode.v3' in node
+          assert 'return false' in node
+          PY
+      - name: Validate xv icon assets
+        working-directory: apple
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, struct, zlib
+          from pathlib import Path
+          for target in ('SFI', 'WidgetExtension', 'ActionExtension'):
+              folder = Path(target) / 'Assets.xcassets/AppIcon.appiconset'
+              for item in json.loads((folder / 'Contents.json').read_text())['images']:
+                  data = (folder / item['filename']).read_bytes()
+                  assert data[:8] == b'\x89PNG\r\n\x1a\n'
+                  pos, payload = 8, bytearray()
+                  while pos < len(data):
+                      n, kind = struct.unpack('>I4s', data[pos:pos+8])
+                      value = data[pos+8:pos+8+n]
+                      assert zlib.crc32(kind+value) == struct.unpack('>I',data[pos+8+n:pos+12+n])[0]
+                      if kind == b'IHDR':
+                          assert struct.unpack('>IIBBBBB',value) == (1024,1024,8,2,0,0,0)
+                      assert kind != b'tRNS'
+                      if kind == b'IDAT': payload.extend(value)
+                      pos += n+12
+                  assert len(zlib.decompress(payload)) == (1024*3+1)*1024
+                  import hashlib
+                  blob=hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest()
+                  expected='500a88d988e8a13c44adc812d7f3ad491fa1c772' if 'tinted' in item['filename'].lower() else 'ec98f46f39e0ac9ae650b43df67a35309c840648'
+                  assert blob==expected,(target,item['filename'],blob)
+                  print(target, item['filename'], '1024x1024 opaque PNG verified')
+          PY
+      - name: Download verified LX56 Libbox
+        uses: actions/download-artifact@v4
+        with:
+          name: lx56-ios-libbox
+          path: framework
+      - name: Verify framework and source provenance
+        run: |
+          set -euo pipefail
+          cd framework
+          shasum -a 256 -c SHA256SUMS
+          test "$(cat upstream-sync-commit.txt)" = "$UPSTREAM_SYNC_SHA"
+          test "$(cat core-source-commit.txt)" = "$CORE_SHA"
+          grep -Ex "[0-9a-f]{40}" ios-core-tree.txt
+          echo "CORE_TREE=$(cat ios-core-tree.txt)" >> "$GITHUB_ENV"
+          ditto -x -k Libbox.xcframework.zip ../apple/
+          test -s ../apple/Libbox.xcframework/ios-arm64/Libbox.framework/Libbox
+          test -s ../apple/Libbox.xcframework/ios-arm64-simulator/Libbox.framework/Libbox
+          mkdir -p ../apple/build
+          zip -q -r ../apple/build/verified-ios-libbox.zip .
+      - name: Prepare b117 from the verified packaging recipe
+        working-directory: apple
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('sing-box.xcodeproj/project.pbxproj')
+          s=p.read_text()
+          old='CURRENT_PROJECT_VERSION = 51;'
+          assert s.count(old)>=10
+          p.write_text(s.replace(old,'CURRENT_PROJECT_VERSION = 117;'))
+          p=Path('scripts/build_b51_ios.sh')
+          s=p.read_text()
+          assert s.count('build=51')==1 and s.count('--build 51')==2
+          s=s.replace('build=51','build=117').replace('--build 51','--build 117')
+          s=s.replace('SFI-b51-LX37-','SFI-b117-1.14.9-lx56-config-studio-').replace('b51-signing-tools.zip','b117-signing-tools.zip')
+          s=s.replace("'VPNStartupWaitPolicyTests']", "'VPNStartupWaitPolicyTests', 'LocalGeneratorEngineTests', 'IOSOTAUpdateTests', 'TUNSettingsReuseTests', 'CS01CatalogTests', 'VPNFieldRegressionTests', 'CS011ArchitectureTests', 'XVEdgeSwipePolicyTests', 'VPNLifecycleStage2Tests', 'CS012FoundationTests', 'B108DiagnosticsTests', 'B109EffectiveGraphTests', 'ConfigStudioTests']")
+          assert s.count('coreVersion="LX.37"')==1
+          s=s.replace('coreVersion="LX.37"', 'coreVersion="1.14.9-lx56", coreSourceCommit=os.environ["CORE_SHA"], coreFrameworkRun=int(os.environ["CORE_FRAMEWORK_RUN"]), upstreamSyncCommit=os.environ["UPSTREAM_SYNC_SHA"], localGeneratorVersion="2.0.0+cs2-svc001", localGeneratorSource=os.environ["APPLE_SHA"]')
+          s=s.replace('deliveryStatus="Physical iPhone acceptance pending"', 'deliveryStatus="B117 LX56 upstream-merge engineering IPA; physical iPhone acceptance pending; no OTA"')
+          # Reuse the proven recipe; split the native gates and packaging.
+          summary = s.index('xcrun xcresulttool get test-results summary')
+          archive = s.index('xcodebuild archive -quiet', summary)
+          Path('scripts/verify_release_ios_tests.sh').write_text('#!/usr/bin/env bash\nset -euo pipefail\n' + s[summary:archive])
+          Path('scripts/package_release_ios.sh').write_text('#!/usr/bin/env bash\nset -euo pipefail\npackages=(-clonedSourcePackagesDirPath "$PWD/build/SourcePackages" -disableAutomaticPackageResolution)\n' + s[archive:])
+          PY
+          bash -n scripts/verify_release_ios_tests.sh scripts/package_release_ios.sh
+          python3 -m py_compile scripts/run_release_ios_tests.py
+      - name: Resolve pinned Swift packages with authenticated retry
+        working-directory: apple
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/SourcePackages
+          basic="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::$basic"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $basic"
+          for attempt in 1 2 3; do
+            if xcodebuild -resolvePackageDependencies -scheme SFI -clonedSourcePackagesDirPath "$PWD/build/SourcePackages" -scmProvider system; then exit 0; fi
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep "$((attempt * 10))"
+          done
+      - name: Build once for iOS Simulator
+        working-directory: apple
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s scripts -p 'test_b51*.py' -v
+          xcodebuild build-for-testing -quiet -skipPackagePluginValidation \
+            -clonedSourcePackagesDirPath "$PWD/build/SourcePackages" -disableAutomaticPackageResolution \
+            -scheme SFI -configuration Debug -derivedDataPath "$PWD/build/DerivedData" -destination 'generic/platform=iOS Simulator' ARCHS=arm64 CODE_SIGN_IDENTITY=-
+      - name: Run all 301 native tests (two isolated hosts, one warm simulator)
+        working-directory: apple
+        run: |
+          set -euo pipefail
+          python3 -u scripts/run_release_ios_tests.py --expected-tests 301
+          bash scripts/verify_release_ios_tests.sh
+      - name: Export actual Config Studio form evidence
+        working-directory: apple
+        run: |
+          set -euo pipefail
+          mkdir -p build/UX-evidence
+          for result in build/CI-*.xcresult; do
+            name="$(basename "$result" .xcresult)"
+            mkdir -p "build/UX-evidence/$name"
+            xcrun xcresulttool export attachments --path "$result" --output-path "build/UX-evidence/$name"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: b117-native-form-evidence
+          path: apple/build/UX-evidence/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload XCTest evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: b117-config-studio-xctest
+          path: |
+            apple/build/B51.xcresult
+            apple/build/CI-*.xcresult
+            apple/build/CI-*.log
+            apple/build/XCTestSummary.json
+            apple/build/test-list.json
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Archive once and package both IPA variants
+        working-directory: apple
+        run: |
+          set -euo pipefail
+          bash scripts/package_release_ios.sh
+          cd build
+          shasum -a 256 verified-ios-libbox.zip >> SHA256SUMS
+      - name: Verify First-Light probe is linked into both IPA tunnel executables
+        working-directory: apple
+        run: |
+          python3 - <<'PY'
+          import zipfile, plistlib
+          from pathlib import Path
+          for ipa in Path('build').glob('SFI-b117-*.ipa'):
+              with zipfile.ZipFile(ipa) as z:
+                  bundles = [p for p in z.namelist() if p.startswith('Payload/') and (p.endswith('.app/Info.plist') or p.endswith('.appex/Info.plist'))]
+                  assert any(p.count('/')==2 and p.endswith('.app/Info.plist') for p in bundles), ipa
+                  for p in bundles:
+                      info = plistlib.loads(z.read(p))
+                      assert str(info.get('CFBundleVersion')) == '117', (ipa.name, p, info.get('CFBundleVersion'))
+                  print(ipa.name, 'all', len(bundles), 'app/extension build numbers verified: 117')
+                  found = []
+                  for p in z.namelist():
+                      if '/PlugIns/' not in p or not p.endswith('.appex/Info.plist'):
+                          continue
+                      info = plistlib.loads(z.read(p))
+                      if info.get('NSExtension', {}).get('NSExtensionPointIdentifier') != 'com.apple.networkextension.packet-tunnel':
+                          continue
+                      executable = p.rsplit('/', 1)[0] + '/' + info['CFBundleExecutable']
+                      # os_log format strings are embedded in the Mach-O.
+                      assert b'tunnel.dyld.constructor.entered' in z.read(executable), executable
+                      found.append(executable)
+                  assert len(found) == 1, (ipa, found)
+                  print(ipa, found[0], 'First-Light marker linked')
+          assert len(list(Path('build').glob('SFI-b117-*.ipa'))) == 2
+          PY
+      - name: Upload verified IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: lx56-ios-ipa
+          path: |
+            apple/build/SFI-b117-1.14.9-lx56-config-studio-unsigned.ipa
+            apple/build/SFI-b117-1.14.9-lx56-config-studio-portable.ipa
+            apple/build/b117-signing-tools.zip
+            apple/build/verified-ios-libbox.zip
+            apple/build/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
