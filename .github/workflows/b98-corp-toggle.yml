@@ -1,4 +1,5 @@
 name: YC B118 CORP-001 — Corp dashboard toggle test IPA with verified B115 Libbox
+# Attempt history: r1 compile fix (apple 6804d58); attempts 1-3 failed on GitHub macOS runner simulator flakiness (rc=124 wedged simulator, rc=70 vanished device, wedged finalization). No CORP-001 test failure observed.
 on:
   push:
     branches: [build/corp001-ios]
