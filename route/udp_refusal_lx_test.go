@@ -14,11 +14,9 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/common/lxtrace"
 	C "github.com/sagernet/sing-box/constant"
-	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	R "github.com/sagernet/sing-box/route/rule"
 	"github.com/sagernet/sing/common/buf"
-	"github.com/sagernet/sing/common/json"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 )
@@ -35,24 +33,6 @@ const (
 )
 
 const urSource = "172.16.0.1:42804"
-
-// Ported from lx.57 route/fast_fail_lx_test.go: the shared helpers the SPEC 191
-// tests need. lx.fast_fail (SPEC 187) itself is not ported here.
-const (
-	ffV4       = "93.184.216.34:443"
-	ffContinue = adapter.PreMatchContinue
-	ffReject   = adapter.PreMatchReject
-)
-
-func ffPreMatch(router *Router, network string, destination string, firstPacket []byte) adapter.PreMatchResult {
-	return router.PreMatch(adapter.InboundContext{
-		Inbound:     "tun-in",
-		InboundType: C.TypeTun,
-		Network:     network,
-		Source:      M.ParseSocksaddr("172.19.0.1:50000"),
-		Destination: M.ParseSocksaddr(destination),
-	}, firstPacket)
-}
 
 func urPacket(t *testing.T, text string) []byte {
 	t.Helper()
@@ -131,73 +111,10 @@ type urStand struct {
 
 func newURStand(t *testing.T, rules string) *urStand {
 	t.Helper()
-	router := newURRouterLx(t, "vless-node", rules)
+	router, _ := newFastFailRouterLx(t, option.LXFastFailResolved{}, "vless-node", rules)
 	connections := &urConnections{}
 	router.connection = connections
 	return &urStand{t, router, connections}
-}
-
-// newURRouterLx builds a Router with only what the route and PreMatch paths of
-// the SPEC 191 tests need. Ported from lx.57 route/fast_fail_lx_test.go,
-// reduced: no lx.fast_fail (SPEC 187) members or fake outbounds.
-type urOutboundManager struct {
-	adapter.OutboundManager
-	outbounds map[string]adapter.Outbound
-	final     string
-}
-
-func (m *urOutboundManager) Outbound(tag string) (adapter.Outbound, bool) {
-	outbound, loaded := m.outbounds[tag]
-	return outbound, loaded
-}
-
-func (m *urOutboundManager) Default() adapter.Outbound { return m.outbounds[m.final] }
-
-type urVLESSOutbound struct {
-	adapter.Outbound
-	tag string
-}
-
-func (o *urVLESSOutbound) Tag() string { return o.tag }
-
-func (o *urVLESSOutbound) Network() []string {
-	return []string{N.NetworkTCP, N.NetworkUDP, N.NetworkICMP}
-}
-
-type urDNSRouter struct{ adapter.DNSRouter }
-
-func (urDNSRouter) LookupReverseMapping(ip netip.Addr) (string, bool) { return "", false }
-func (urDNSRouter) LookupECHPublicName(domain string) string          { return "" }
-
-type urDNSTransports struct{ adapter.DNSTransportManager }
-
-func (urDNSTransports) FakeIP() adapter.FakeIPTransport { return nil }
-
-func newURRouterLx(t *testing.T, final string, rules string) *Router {
-	t.Helper()
-	var routeOptions option.RouteOptions
-	if err := json.UnmarshalContext(context.Background(), []byte(`{"rules":`+rules+`}`), &routeOptions); err != nil {
-		t.Fatalf("decode rules: %v", err)
-	}
-	manager := &urOutboundManager{
-		outbounds: map[string]adapter.Outbound{
-			final:        &urVLESSOutbound{tag: final},
-			"direct-out": &urVLESSOutbound{tag: "direct-out"},
-		},
-		final: final,
-	}
-	router := &Router{
-		ctx:          context.Background(),
-		logger:       log.NewNOPFactory().NewLogger("router"),
-		outbound:     manager,
-		dns:          urDNSRouter{},
-		dnsTransport: urDNSTransports{},
-		ruleSetMap:   map[string]adapter.RuleSet{},
-	}
-	if err := router.Initialize(routeOptions.Rules, nil); err != nil {
-		t.Fatalf("initialize: %v", err)
-	}
-	return router
 }
 
 const urDomainRule = `[{"action":"sniff","timeout":"20ms"},{"domain_suffix":["google.com"],"action":"reject"}]`
