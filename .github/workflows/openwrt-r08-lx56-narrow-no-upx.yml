@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - build/openwrt-r08-lx56-narrow-no-upx
+      - build/openwrt-r08-lx56-narrow-no-upx-r2
   workflow_dispatch:
 
 permissions:
@@ -24,8 +25,8 @@ jobs:
         run: |
           set -euo pipefail
           repo=eliassmail-dotcom/sing-box
-          run=50458350139
-          sha=1a5dd21d8863bc85b2e26faaf0c9aed02c2c813e
+          run=50475959618
+          sha=cd4d0bf06650cea0b221d3fbfa3be4aa35971213
           gh api "repos/$repo/actions/runs/$run" | jq -e --arg sha "$sha" '.head_sha == $sha and .name == "LX56 core integration regression"'
           gh run watch "$run" --repo "$repo" --exit-status --interval 20
           gh api "repos/$repo/actions/runs/$run" | jq -e --arg sha "$sha" '.head_sha == $sha and .conclusion == "success"'
@@ -37,8 +38,8 @@ jobs:
       GOTOOLCHAIN: local
       GOFLAGS: -mod=readonly
       TAGS: with_quic,with_utls,badlinkname,tfogo_checklinkname0,with_xhttp,with_lx_chain,with_clash_api
-      CORE_SOURCE_SHA: 1a5dd21d8863bc85b2e26faaf0c9aed02c2c813e
-      CORE_VERSION: 1.14.9-lx56-r08-narrow
+      CORE_SOURCE_SHA: cd4d0bf06650cea0b221d3fbfa3be4aa35971213
+      CORE_VERSION: 1.14.9-lx56-r08-narrow-r2
     steps:
       - name: Checkout pinned LX56 build definitions
         uses: actions/checkout@v5
@@ -48,7 +49,7 @@ jobs:
       - name: Checkout exact LX56 source
         uses: actions/checkout@v5
         with:
-          ref: 1a5dd21d8863bc85b2e26faaf0c9aed02c2c813e
+          ref: cd4d0bf06650cea0b221d3fbfa3be4aa35971213
           path: source
 
       - name: Set up Go
@@ -131,7 +132,7 @@ jobs:
               assert binary[:5] == b"\x7fELF\x02"
               assert binary[18:20] == b"\xb7\x00"
               manifest = dict(line.split("=", 1) for line in z.read("BUILD-MANIFEST.txt").decode().splitlines() if "=" in line)
-              assert manifest["core"] == "1a5dd21d8863bc85b2e26faaf0c9aed02c2c813e"
+              assert manifest["core"] == "cd4d0bf06650cea0b221d3fbfa3be4aa35971213"
               assert manifest["variant"] == "narrow-no-upx"
               assert len(binary) == int(dict(line.split("=",1) for line in z.read("SIZES.txt").decode().splitlines())["binary_bytes"])
           sha = hashlib.sha256(archive.read_bytes()).hexdigest()
