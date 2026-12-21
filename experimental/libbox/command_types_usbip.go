@@ -1,7 +1,6 @@
 package libbox
 
 import (
-	"context"
 	"os"
 	"sync"
 
@@ -162,12 +161,9 @@ func (r *USBURBResponse) toProto() *daemon.USBURBResponse {
 }
 
 type USBProviderSession struct {
+	streamSession
 	stream     daemon.StartedService_ProvideUSBDevicesClient
-	ctx        context.Context
-	cancel     context.CancelFunc
 	sendAccess sync.Mutex
-	closeOnce  sync.Once
-	closeDone  chan struct{}
 }
 
 func (s *USBProviderSession) send(message *daemon.USBProviderMessage) error {
