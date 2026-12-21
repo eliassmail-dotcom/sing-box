@@ -1,9 +1,9 @@
-name: YC B119 CORP-001 вЂ” Corp generator toggle rework test IPA with verified B115 Libbox
+﻿name: YC B119 CORP-001 РІР‚вЂќ Corp generator toggle rework test IPA with verified B115 Libbox
 # Rework after owner review: the card now flips the generator CorpVPN checkbox, regenerates and starts (apple 89be276), replacing the two-profile switch of B118.
 on:
   push:
     branches: [build/stability-apple-ports]
-    paths: ['.github/workflows/b99-corp-toggle-v2.yml']
+    paths: ['.github/workflows/b100-stability-apple-ports.yml']
   workflow_dispatch:
 concurrency:
   group: yc-b120-stability-apple-ios
