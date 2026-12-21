@@ -74,4 +74,3 @@ func (s *TailscaleSSHSession) Close() error {
 	<-s.closeDone
 	return nil
 }
-
