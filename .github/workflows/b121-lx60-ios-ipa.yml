@@ -89,7 +89,7 @@ jobs:
           fi
   libbox:
     needs: [verify-core, verify-settings]
-    runs-on: macos-latest
+    runs-on: xcode-27
     timeout-minutes: 75
     env:
       GOTOOLCHAIN: local
@@ -166,7 +166,7 @@ jobs:
     needs: [verify-core, verify-settings, libbox]
     env:
       CORE_FRAMEWORK_RUN: ${{ github.run_id }}
-    runs-on: macos-latest
+    runs-on: xcode-27
     timeout-minutes: 85
     steps:
       - name: Require exact compatible ARM64 Xcode and iOS SDK
