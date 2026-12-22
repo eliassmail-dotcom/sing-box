@@ -22,9 +22,9 @@ import (
 	"github.com/sagernet/sing/common/bufio"
 	E "github.com/sagernet/sing/common/exceptions"
 	"github.com/sagernet/sing/common/logger"
-	"github.com/sagernet/sing/service"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
+	"github.com/sagernet/sing/service"
 )
 
 func RegisterOutbound(registry *outbound.Registry) {
@@ -51,12 +51,12 @@ type Outbound struct {
 	xudp            bool
 	// encryption is the VLESS post-quantum layer, nil unless `encryption` is
 	// configured. It wraps the dialed conn beneath the vless client (lx: SPEC 032).
-	encryption *encryption.ClientInstance
-	ipWarmup *urltest.IPWarmupCoordinator
+	encryption       *encryption.ClientInstance
+	ipWarmup         *urltest.IPWarmupCoordinator
 	ipWarmupEligible bool
-	finalMaskTCP *finalmask.TCPFragment
-	finalMaskHeader *finalmask.TCPHeader
-	finalMaskChain *finalmask.TCPChain
+	finalMaskTCP     *finalmask.TCPFragment
+	finalMaskHeader  *finalmask.TCPHeader
+	finalMaskChain   *finalmask.TCPChain
 }
 
 func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.VLESSOutboundOptions) (adapter.Outbound, error) {
@@ -65,22 +65,26 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
 		return nil, err
 	}
 	header, err := prepareTCPHeader(options)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	chain, err := prepareTCPChain(options)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	outboundDialer, err := dialer.New(ctx, options.DialerOptions, options.ServerIsDomain())
 	if err != nil {
 		return nil, err
 	}
 	outbound := &Outbound{
-		Adapter:    outbound.NewAdapterWithDialerOptions(C.TypeVLESS, tag, options.Network.Build(), options.DialerOptions),
-		logger:     logger,
-		dialer:     outboundDialer,
-		serverAddr: options.ServerOptions.Build(),
-		finalMaskTCP: mask,
+		Adapter:         outbound.NewAdapterWithDialerOptions(C.TypeVLESS, tag, options.Network.Build(), options.DialerOptions),
+		logger:          logger,
+		dialer:          outboundDialer,
+		serverAddr:      options.ServerOptions.Build(),
+		finalMaskTCP:    mask,
 		finalMaskHeader: header,
-		finalMaskChain: chain,
-		ipWarmup: service.PtrFromContext[urltest.IPWarmupCoordinator](ctx),
+		finalMaskChain:  chain,
+		ipWarmup:        service.PtrFromContext[urltest.IPWarmupCoordinator](ctx),
 	}
 	if options.TLS != nil {
 		outbound.tlsConfig, err = tls.NewClientWithOptions(tls.ClientOptions{
@@ -262,11 +266,15 @@ func (h *vlessDialer) DialContext(ctx context.Context, network string, destinati
 	// lx: SPEC 032 — the post-quantum layer goes beneath the vless client.
 	if h.finalMaskChain != nil {
 		conn, err = h.finalMaskChain.Wrap(ctx, conn)
-		if err != nil { return nil, err }
+		if err != nil {
+			return nil, err
+		}
 	}
 	if h.finalMaskHeader != nil {
 		conn, err = h.finalMaskHeader.Handshake(ctx, conn)
-		if err != nil { return nil, err }
+		if err != nil {
+			return nil, err
+		}
 	}
 	if h.finalMaskTCP != nil {
 		conn = h.finalMaskTCP.Wrap(conn)
@@ -321,11 +329,15 @@ func (h *vlessDialer) ListenPacket(ctx context.Context, destination M.Socksaddr)
 	// lx: SPEC 032 — the post-quantum layer goes beneath the vless client.
 	if h.finalMaskChain != nil {
 		conn, err = h.finalMaskChain.Wrap(ctx, conn)
-		if err != nil { return nil, err }
+		if err != nil {
+			return nil, err
+		}
 	}
 	if h.finalMaskHeader != nil {
 		conn, err = h.finalMaskHeader.Handshake(ctx, conn)
-		if err != nil { return nil, err }
+		if err != nil {
+			return nil, err
+		}
 	}
 	if h.finalMaskTCP != nil {
 		conn = h.finalMaskTCP.Wrap(conn)
@@ -367,7 +379,9 @@ func prepareTCPFragment(options option.VLESSOutboundOptions) (*finalmask.TCPFrag
 }
 
 func prepareTCPHeader(options option.VLESSOutboundOptions) (*finalmask.TCPHeader, error) {
-	if options.FinalMaskTCPHeader == nil { return nil, nil }
+	if options.FinalMaskTCPHeader == nil {
+		return nil, nil
+	}
 	if options.FinalMaskTCPFragment != nil {
 		return nil, E.New("finalmask_tcp_header: mask stacking is not supported yet")
 	}
@@ -381,7 +395,9 @@ func prepareTCPHeader(options option.VLESSOutboundOptions) (*finalmask.TCPHeader
 }
 
 func prepareTCPChain(options option.VLESSOutboundOptions) (*finalmask.TCPChain, error) {
-	if len(options.FinalMaskTCP) == 0 { return nil, nil }
+	if len(options.FinalMaskTCP) == 0 {
+		return nil, nil
+	}
 	if options.FinalMaskTCPFragment != nil || options.FinalMaskTCPHeader != nil {
 		return nil, E.New("finalmask_tcp: cannot combine ordered masks and legacy fields")
 	}
