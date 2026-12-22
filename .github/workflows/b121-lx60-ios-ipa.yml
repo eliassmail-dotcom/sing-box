@@ -89,7 +89,7 @@ jobs:
           fi
   libbox:
     needs: [verify-core, verify-settings]
-    runs-on: xcode-27
+    runs-on: macos-latest
     timeout-minutes: 75
     env:
       GOTOOLCHAIN: local
@@ -104,6 +104,16 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: false
+      - name: Require exact compatible ARM64 Xcode and iOS SDK for Libbox
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test -d /Applications/Xcode_27.1.app/Contents/Developer
+          export DEVELOPER_DIR=/Applications/Xcode_27.1.app/Contents/Developer
+          xcodebuild -version
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.1
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
       - name: Verify reviewed LX60 source
         shell: bash
         run: |
@@ -156,7 +166,7 @@ jobs:
     needs: [verify-core, verify-settings, libbox]
     env:
       CORE_FRAMEWORK_RUN: ${{ github.run_id }}
-    runs-on: xcode-27
+    runs-on: macos-latest
     timeout-minutes: 85
     steps:
       - name: Require exact compatible ARM64 Xcode and iOS SDK
