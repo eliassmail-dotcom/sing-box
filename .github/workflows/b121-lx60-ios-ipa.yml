@@ -11,9 +11,9 @@ permissions:
   contents: read
   actions: read
 env:
-  APPLE_SHA: a86701efae7a58cf47082492a09dab79b9631b84
-  CORE_SHA: 6c9f2cc8f0e18705f5fa5249c320db7a60ef2f35
-  GATE_RUN: '51095499244'
+  APPLE_SHA: 4a07fc6e10ca8b43e8d083cbb641faf6c088c2c5
+  CORE_SHA: 6e91b1a144a2a69fb365eda106f9505751924b60
+  GATE_RUN: '51184732000'
   UPSTREAM_SYNC_SHA: 441a445bf73c86437e190bf23faeeafc1b4316a4
   APPLE_TAGS: with_gvisor,with_quic,with_wireguard,with_utls,with_naive_outbound,http2legacy,badlinkname,tfogo_checklinkname0,with_xhttp,with_awg,with_lx_command,with_lx_chain,with_lx_idle_suspend,with_openvpn,with_openconnect,with_trusttunnel,with_lx_impair,with_tailscale,ts_omit_logtail,ts_omit_ssh,ts_omit_drive,ts_omit_taildrop,ts_omit_webclient,ts_omit_doctor,ts_omit_capture,ts_omit_kube,ts_omit_aws,ts_omit_synology,ts_omit_bird,with_dhcp,grpcnotrace,with_clash_api
 jobs:
