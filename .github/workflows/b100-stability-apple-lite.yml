@@ -295,7 +295,7 @@ jobs:
           test -s ../apple/Libbox.xcframework/ios-arm64-simulator/Libbox.framework/Libbox
           mkdir -p ../apple/build
           zip -q -r ../apple/build/verified-ios-libbox.zip .
-      - name: Prepare b119 from the verified packaging recipe
+      - name: Prepare b120 from the verified packaging recipe
         working-directory: apple
         run: |
           set -euo pipefail
@@ -305,16 +305,16 @@ jobs:
           s=p.read_text()
           old='CURRENT_PROJECT_VERSION = 51;'
           assert s.count(old)>=10
-          p.write_text(s.replace(old,'CURRENT_PROJECT_VERSION = 119;'))
+          p.write_text(s.replace(old,'CURRENT_PROJECT_VERSION = 120;'))
           p=Path('scripts/build_b51_ios.sh')
           s=p.read_text()
           assert s.count('build=51')==1 and s.count('--build 51')==2
-          s=s.replace('build=51','build=119').replace('--build 51','--build 119')
-          s=s.replace('SFI-b51-LX37-','SFI-b119-1.14.9-XV-corp-toggle-').replace('b51-signing-tools.zip','b119-signing-tools.zip')
+          s=s.replace('build=51','build=120').replace('--build 51','--build 120')
+          s=s.replace('SFI-b51-LX37-','SFI-b120-1.14.9-XV-stability-').replace('b51-signing-tools.zip','b120-signing-tools.zip')
           s=s.replace("'VPNStartupWaitPolicyTests']", "'VPNStartupWaitPolicyTests', 'LocalGeneratorEngineTests', 'IOSOTAUpdateTests', 'TUNSettingsReuseTests', 'CS01CatalogTests', 'VPNFieldRegressionTests', 'CS011ArchitectureTests', 'XVEdgeSwipePolicyTests', 'VPNLifecycleStage2Tests', 'CS012FoundationTests', 'B108DiagnosticsTests', 'B109EffectiveGraphTests', 'ConfigStudioTests', 'CorpDashboardCardTests', 'CorpToggleSettingsTests']")
           assert s.count('coreVersion="LX.37"')==1
           s=s.replace('coreVersion="LX.37"', 'coreVersion="1.14.9-xv-b115", coreSourceCommit=os.environ["P0_CORE_SHA"], coreFrameworkRun=int(os.environ["CORE_FRAMEWORK_RUN"]), upstreamSyncCommit=os.environ["SYNC_SHA"], b54CoreCommit=os.environ["B54_CORE_SHA"], localGeneratorVersion="2.0.0+cs2-corp001-r2", localGeneratorSource=os.environ["LOCAL_GENERATOR_SHA"]')
-          s=s.replace('deliveryStatus="Physical iPhone acceptance pending"', 'deliveryStatus="B119 CORP-001 Corp generator toggle rework engineering test IPA; physical iPhone acceptance pending; no OTA"')
+          s=s.replace('deliveryStatus="Physical iPhone acceptance pending"', 'deliveryStatus="B120 stability apple ports engineering test IPA; physical iPhone acceptance pending; no OTA"')
           # Reuse the proven recipe; split the native gates and packaging.
           summary = s.index('xcrun xcresulttool get test-results summary')
           archive = s.index('xcodebuild archive -quiet', summary)
