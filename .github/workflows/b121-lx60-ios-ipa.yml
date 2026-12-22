@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 concurrency:
   group: b121-lx60-ios-ipa
-  cancel-in-progress: false
+  cancel-in-progress: true
 permissions:
   contents: read
   actions: read
