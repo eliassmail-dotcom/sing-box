@@ -18,16 +18,16 @@ import (
 // payload and any following records remain byte-for-byte intact.
 type lxFinalMaskConn struct {
 	net.Conn
-	lengths      []option.LXFinalMaskLengthRange
-	minLength    int
-	maxLo, maxHi int
-	delays       []option.LXFinalMaskLengthRange
-	written      atomic.Bool
-	writeMu      sync.Mutex
-	closeOnce    sync.Once
-	closed       chan struct{}
-	deadlineMu   sync.Mutex
-	deadline     time.Time
+	lengths         []option.LXFinalMaskLengthRange
+	minLength       int
+	maxLo, maxHi    int
+	delays          []option.LXFinalMaskLengthRange
+	written         atomic.Bool
+	writeMu         sync.Mutex
+	closeOnce       sync.Once
+	closed          chan struct{}
+	deadlineMu      sync.Mutex
+	deadline        time.Time
 	deadlineChanged chan struct{}
 }
 
@@ -99,10 +99,10 @@ func (c *lxFinalMaskConn) Write(p []byte) (int, error) {
 		if tail := p[5+n:]; len(tail) != 0 {
 			wrote, err := c.Conn.Write(tail)
 			if err != nil {
-				return 5+n+wrote, err
+				return 5 + n + wrote, err
 			}
 			if wrote != len(tail) {
-				return 5+n+wrote, io.ErrShortWrite
+				return 5 + n + wrote, io.ErrShortWrite
 			}
 		}
 		return len(p), nil
@@ -146,7 +146,7 @@ func (c *lxFinalMaskConn) writeDelayedRecords(records []byte) error {
 	index = 0
 	for off := 0; off < len(records); index++ {
 		size := 5 + int(binary.BigEndian.Uint16(records[off+3:off+5]))
-		wrote, err := c.Conn.Write(records[off:off+size])
+		wrote, err := c.Conn.Write(records[off : off+size])
 		if err != nil {
 			return err
 		}

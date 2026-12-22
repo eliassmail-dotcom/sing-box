@@ -25,6 +25,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sagernet/sing-box/common/lxtailscale"
 	"github.com/sagernet/sing-box/daemon"
 	"github.com/sagernet/sing-box/log"
 	E "github.com/sagernet/sing/common/exceptions"
@@ -235,6 +236,7 @@ func Run(ctx context.Context, options Options) error {
 	control.tailscaleGC = newTailscaleGC(stateStore, options.TailscaleStateRetentionDays, options.TaildropRetentionDays, nil)
 	// Every close of the core from here on is bounded (SPEC 182).
 	control.closeDeadline = newCloseDeadline(stateStore)
+	control.closeDeadline.exit = exitDaemon
 	defer control.closeDeadline.install()()
 	if len(options.Commands) > 0 {
 		if commandsSupported {
@@ -260,6 +262,7 @@ func Run(ctx context.Context, options Options) error {
 	} else if options.Hooks != nil {
 		log.Warn("lxd: daemon.json hooks are ignored on this platform (unix only)")
 	}
+	control.checkOutcomeFolders()
 
 	var serverIdentity *identity
 	if options.TLS {
@@ -295,13 +298,23 @@ func Run(ctx context.Context, options Options) error {
 		Handler: h2c.NewHandler(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 			if request.ProtoMajor == 2 && strings.HasPrefix(request.Header.Get("Content-Type"), "application/grpc") {
 				// gRPC observability plane: pin the client cert too, so it is
-				// not an open door around the admin plane's mTLS gate.
+				// not an open door around the admin plane's mTLS gate. The
+				// stream ends when the client is revoked.
 				if control.clients != nil {
-					if request.TLS == nil || len(request.TLS.PeerCertificates) == 0 ||
-						!control.clients.isTrusted(fingerprintOf(request.TLS.PeerCertificates[0].Raw)) {
+					var (
+						streamCtx context.Context
+						closed    func()
+						trusted   bool
+					)
+					if request.TLS != nil && len(request.TLS.PeerCertificates) > 0 {
+						streamCtx, closed, trusted = control.clients.openStream(request.Context(), fingerprintOf(request.TLS.PeerCertificates[0].Raw))
+					}
+					if !trusted {
 						http.Error(writer, "client certificate not trusted", http.StatusUnauthorized)
 						return
 					}
+					defer closed()
+					request = request.WithContext(streamCtx)
 				}
 				grpcServer.ServeHTTP(writer, request)
 				return
@@ -394,6 +407,8 @@ func Run(ctx context.Context, options Options) error {
 	// starts.
 	installTaildropOwner(options.taildrop.owner)
 	defer installTaildropOwner(taildropOwner{})
+	lxtailscale.SetCheckStateDirectory(control.foreignStateDirMissing)
+	defer lxtailscale.SetCheckStateDirectory(nil)
 	control.taildropStartPass()
 	bootstrap(ctx, control, stateStore, options)
 	// The first collection pass sees the core as boot left it (SPEC 176 §6).
@@ -548,8 +563,22 @@ func shutdown(control *controller, startedService *daemon.StartedService, httpSe
 	}
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
 	defer cancel()
-	_ = httpServer.Shutdown(shutdownCtx)
-	grpcServer.Stop()
+	// The streams end first: a connected launcher always holds some, and
+	// Shutdown would wait out the whole grace period for them. A stream blocked
+	// on a client that does not read keeps Stop waiting; closing the
+	// connections ends it.
+	streamsEnded := make(chan struct{})
+	go func() {
+		defer close(streamsEnded)
+		grpcServer.Stop()
+	}()
+	select {
+	case <-streamsEnded:
+	case <-shutdownCtx.Done():
+	}
+	if httpServer.Shutdown(shutdownCtx) != nil {
+		_ = httpServer.Close()
+	}
 	startedService.Close()
 }
 

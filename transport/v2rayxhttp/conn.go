@@ -39,10 +39,8 @@ func (c *Client) transportContext() context.Context {
 
 // applyGRPCHeader sets the streamed-body Content-Type that Xray sends on
 // stream-one/stream-up requests (FillStreamRequest in
-// transport/internet/splithttp/config.go). Reverse proxies and CDNs in front of
-// an XHTTP server key response streaming on a gRPC content type; without it the
-// download side is buffered and the dial hangs until timeout. Opt out with
-// no_grpc_header, matching Xray's NoGRPCHeader.
+// transport/internet/splithttp/config.go), so that the request looks like an
+// Xray client's. Opt out with no_grpc_header, matching Xray's NoGRPCHeader.
 func (c *Client) applyGRPCHeader(request *http.Request) {
 	if c.noGRPCHeader || request.Body == nil {
 		return
@@ -134,8 +132,7 @@ func abortRaise(upload *io.PipeReader, cancel context.CancelFunc, release *xmuxR
 // sessionId. Sending "<path>/<sessionId>" instead routes the server into the
 // stream-down branch, which never pairs with a stream-up POST, so the response
 // body carries non-VLESS bytes and the VLESS layer fails with "unknown version".
-func (c *Client) dialStreamOne(ctx context.Context, sessionID string, xmuxClient *xmuxClient, release *xmuxRelease, trace *xhttpTrace) (net.Conn, error) {
-	_ = sessionID // intentionally unused: stream-one sends no sessionId on the wire
+func (c *Client) dialStreamOne(ctx context.Context, xmuxClient *xmuxClient, release *xmuxRelease, trace *xhttpTrace) (net.Conn, error) {
 	pipeReader, pipeWriter := io.Pipe()
 	body := newAdoptedBody(pipeReader)
 	// lx: SPEC 072 — the request rides a conn-scoped context under the TRANSPORT
@@ -149,11 +146,7 @@ func (c *Client) dialStreamOne(ctx context.Context, sessionID string, xmuxClient
 	connCtx, connCancel := context.WithCancel(sniffGuardRequestContext(ctx, trace.requestContext(c.transportContext()))) // lx: SPEC 139, 060 — the trace and the sniff guard attempt, not the dial's cancellation
 	// stream-one carries a body, so it uses the configured upload method (default
 	// POST); the empty sessionID keeps the request on the bare path.
-	request, err := c.newRequest(connCtx, c.meta.uplinkHTTPMethod, "", "", body)
-	if err != nil {
-		connCancel()
-		return nil, err
-	}
+	request := c.newRequest(connCtx, c.meta.uplinkHTTPMethod, "", "", body)
 	c.applyGRPCHeader(request)
 
 	conn := newStreamConn(pipeReader, pipeWriter, c.serverAddr, release)
@@ -191,22 +184,14 @@ func (c *Client) dialStreamUp(ctx context.Context, sessionID string, xmuxClient 
 	// lx: SPEC 072 — conn-scoped request context; see dialStreamOne.
 	connCtx, connCancel := context.WithCancel(sniffGuardRequestContext(ctx, trace.requestContext(c.transportContext()))) // lx: SPEC 139, 060 — the trace and the sniff guard attempt, not the dial's cancellation
 	// Download: GET response body (no seq — stream mode).
-	downReq, err := c.newRequest(connCtx, http.MethodGet, sessionID, "", nil)
-	if err != nil {
-		connCancel()
-		return nil, err
-	}
+	downReq := c.newRequest(connCtx, http.MethodGet, sessionID, "", nil)
 
 	// Upload: streamed body request using the configured upload method.
 	pipeReader, pipeWriter := io.Pipe()
 	body := newAdoptedBody(pipeReader)
-	upReq, err := c.newRequest(connCtx, c.meta.uplinkHTTPMethod, sessionID, "", body)
-	if err != nil {
-		connCancel()
-		return nil, err
-	}
+	upReq := c.newRequest(connCtx, c.meta.uplinkHTTPMethod, sessionID, "", body)
 	c.applyGRPCHeader(upReq)
-	conn := newSplitConn(pipeReader, pipeWriter, c.serverAddr, release)
+	conn := newStreamConn(pipeReader, pipeWriter, c.serverAddr, release)
 	conn.cancel = connCancel
 	go func() {
 		downResp, err := xmuxClient.roundTrip(downReq)
@@ -261,8 +246,8 @@ func (c *Client) dialStreamUp(ctx context.Context, sessionID string, xmuxClient 
 	return conn, nil
 }
 
-// dialPacketUp opens a GET download stream and sends uploads as sequential POST
-// packets, one HTTP request per Write.
+// dialPacketUp opens a GET download stream and sends uploads as sequenced POST
+// packets, one HTTP request per batch of writes (packetConn).
 //
 // The download RoundTrip runs in a goroutine and the conn is handed up
 // immediately, WITHOUT waiting for the response headers. Waiting for them
@@ -279,21 +264,19 @@ func (c *Client) dialPacketUp(ctx context.Context, sessionID string, xmuxClient 
 	// lx: SPEC 072 — conn-scoped request context (see dialStreamOne); the
 	// download GET and every upload POST ride it, and Close/fail cancel it. The
 	// dial context is deliberately NOT waited on here (lx: SPEC 077 applies to
-	// the streamed modes only): there is no upload pipe to adopt — every Write
-	// is its own bounded POST — and the download response is allowed to arrive
+	// the streamed modes only): there is no upload pipe to adopt — uploads are
+	// bounded POSTs of their own — and the download response is allowed to arrive
 	// only after the first upload (see the deadlock note above), so it is no
 	// raise precondition; a caller that cancels its dial abandons the conn and
 	// tears everything down via Close.
 	_ = ctx
 	connCtx, connCancel := context.WithCancel(sniffGuardRequestContext(ctx, trace.requestContext(c.transportContext()))) // lx: SPEC 139, 060 — the trace and the sniff guard attempt, not the dial's cancellation
 	// Download stream: GET with the session id but no seq (downlink).
-	downReq, err := c.newRequest(connCtx, http.MethodGet, sessionID, "", nil)
-	if err != nil {
-		connCancel()
-		return nil, err
-	}
+	downCtx, downCancel := context.WithCancel(connCtx)
+	downReq := c.newRequest(downCtx, http.MethodGet, sessionID, "", nil)
 	conn := newPacketConn(connCtx, c, sessionID, c.serverAddr, release)
 	conn.cancel = connCancel
+	conn.cancelDownload = downCancel
 	go func() {
 		downResp, err := xmuxClient.roundTrip(downReq)
 		trace.response(downResp, err) // lx: SPEC 139
@@ -461,7 +444,7 @@ func (d *readDeadline) stop() {
 
 // lx:end 050 deadline-support
 
-// lx: SPEC 076 — per-conn breaker bookkeeping shared by the three conn kinds.
+// lx: SPEC 076 — per-conn breaker bookkeeping of a download body.
 //
 // localClosed marks teardown WE initiated (Close, expired read deadline): our
 // own body-close wakes a blocked Read with an http2 "response body closed"
@@ -512,23 +495,17 @@ func (b *connBreaker) outboundErr(err error, deadline *readDeadline) error {
 	return net.ErrClosed
 }
 
-// streamConn is a net.Conn whose write side is the upload pipe and whose read
-// side is a late-bound response body (download). It mirrors the late-binding
-// pattern of v2rayhttp.HTTP2Conn but is self-contained here.
+// streamConn is the conn of the streamed modes (stream-one, stream-up): the
+// write side is the upload pipe, the read side a late-bound response body.
 type streamConn struct {
+	lateReader
 	// xmux releases this stream's pooled connection when the conn closes.
-	xmux *xmuxRelease
-	// breaker classifies read results and local teardown (lx: SPEC 076).
-	breaker    connBreaker
+	xmux       *xmuxRelease
 	writer     *io.PipeWriter
-	reader     io.ReadCloser
-	created    chan struct{}
-	readerErr  error
 	serverAddr M.Socksaddr
 	closeOnce  sync.Once
-	// lx: 050 — deadlines; without them a blocked Write/Read is unkillable.
+	// lx: 050 — without it a blocked Write is unkillable.
 	writeDeadline writeDeadline
-	readDeadline  *readDeadline
 	// cancel kills the conn-scoped request context (lx: SPEC 072); set by the
 	// dial, invoked by Close and fail.
 	cancel context.CancelFunc
@@ -537,74 +514,43 @@ type streamConn struct {
 func newStreamConn(reader *io.PipeReader, writer *io.PipeWriter, serverAddr M.Socksaddr, xmux *xmuxRelease) *streamConn {
 	conn := &streamConn{
 		xmux:       xmux,
-		breaker:    connBreaker{xmux: xmux},
 		writer:     writer,
-		created:    make(chan struct{}),
 		serverAddr: serverAddr,
 	}
+	conn.lateReader.init(xmux)
 	conn.writeDeadline.reader = reader
-	// lx: 050 — an expired read deadline must also close an already-bound reader,
-	// otherwise Read stays blocked inside reader.Read.
-	conn.readDeadline = newReadDeadline(func() {
-		conn.breaker.localClosed.Store(true) // lx: SPEC 076 — our teardown, not a remote failure
-		select {
-		case <-conn.created:
-			if conn.reader != nil {
-				conn.reader.Close()
-			}
-		default:
-		}
-	})
 	return conn
 }
 
-func (c *streamConn) setupReader(reader io.ReadCloser, err error) {
-	c.reader = reader
-	c.readerErr = hideTransportError(err) // lx: SPEC 082, 104
-	close(c.created)
-}
-
 // fail marks the raise failed (lx: SPEC 072): it binds the error for readers
-// AND breaks the upload pipe from the read half, so a Write blocked on (or
-// arriving at) a pipe nobody will ever read surfaces the failure instead of
-// hanging forever. Closing `created` alone is not enough: nothing wakes a
-// parked pipe Write, and the field dump behind SPEC 072 is a VLESS handshake
-// Write that hung 38 minutes exactly that way. Since SPEC 077 a raise that
-// fails before adoption also fails the dial itself (awaitRaise reads the error
-// bound here), but a raise can still fail after the conn was handed up — a
-// pooled connection answering the upload late, a non-200 that arrives after
-// the first write. The conn context and the pooled connection are released
-// here too, because the error path has no guaranteed Close: sing-vmess early
-// dials return the conn together with the write error and callers drop it.
+// AND breaks the upload pipe, so a Write blocked on (or arriving at) a pipe
+// nobody will ever read surfaces the failure instead of hanging forever.
+// Closing `created` alone is not enough: nothing wakes a parked pipe Write, and
+// the field dump behind SPEC 072 is a VLESS handshake Write that hung 38
+// minutes exactly that way. In stream-up it is the download that failed: the
+// conn dies as a whole, VLESS can never read a response. Since SPEC 077 a
+// raise that fails before adoption also fails the dial itself (awaitRaise
+// reads the error bound here), but a raise can still fail after the conn was
+// handed up — a pooled connection answering the upload late, a non-200 that
+// arrives after the first write. The conn context and the pooled connection
+// are released here too, because the error path has no guaranteed Close:
+// sing-vmess early dials return the conn together with the write error and
+// callers drop it.
 func (c *streamConn) fail(err error) {
 	c.setupReader(nil, err)
-	c.writeDeadline.reader.CloseWithError(err)
+	c.uploadFailed(err)
 	if c.cancel != nil {
 		c.cancel()
 	}
 	c.xmux.release()
 }
 
-func (c *streamConn) Read(b []byte) (int, error) {
-	// Always synchronise on created before touching reader/readerErr: the RoundTrip
-	// goroutine writes them before close(created), so the receive is the happens-
-	// before edge. The old `if c.reader == nil` fast path read reader unsynchronised
-	// (a data race, -race flagged it) for no gain — a receive on an already-closed
-	// channel is effectively free (SPEC 022 #7).
-	//
-	// lx: 050 — also wait on the read deadline: until RoundTrip binds the reader
-	// there is nothing to close, so an expired deadline can only be observed here.
-	select {
-	case <-c.created:
-	case <-c.readDeadline.dead:
-		return 0, os.ErrDeadlineExceeded
-	}
-	if c.readerErr != nil {
-		return 0, c.readerErr
-	}
-	n, err := c.reader.Read(b)
-	c.breaker.noteRead(err)                                                  // lx: SPEC 076
-	return n, c.breaker.outboundErr(hideTransportError(err), c.readDeadline) // lx: SPEC 082, 094, 104 — after noteRead: the breaker classifies the raw error
+// uploadFailed breaks the upload pipe from the READ half, so the blocked
+// writer surfaces the actual upload error — a write-half CloseWithError hands
+// the writer a bare ErrClosedPipe (io.Pipe's writeCloseError prefers rerr and
+// suppresses werr; see the writeDeadline note). lx: SPEC 072.
+func (c *streamConn) uploadFailed(err error) {
+	c.writeDeadline.reader.CloseWithError(err)
 }
 
 func (c *streamConn) Write(b []byte) (int, error) {
@@ -618,13 +564,7 @@ func (c *streamConn) Close() error {
 		c.writeDeadline.stop()
 		c.readDeadline.stop()
 		c.writer.Close()
-		select {
-		case <-c.created:
-			if c.reader != nil {
-				c.reader.Close()
-			}
-		default:
-		}
+		c.closeReader()
 		// lx: SPEC 072 — kill the conn-scoped request context so a pending or
 		// live RoundTrip cannot outlive the conn.
 		if c.cancel != nil {
@@ -657,138 +597,6 @@ func (c *streamConn) SetWriteDeadline(t time.Time) error { return c.writeDeadlin
 // net.Conn semantics and deadline.NewConn provide. The escape this task needs is
 // on the write side, so keep the wrapper rather than claim semantics we lack.
 func (c *streamConn) NeedAdditionalReadDeadline() bool { return true }
-
-// splitConn pairs an already-open download reader with an upload pipe (stream-up
-// mode). The download body is ready immediately; the upload POST is driven by
-// the caller in a goroutine.
-type splitConn struct {
-	// xmux releases this stream's pooled connection when the conn closes.
-	xmux *xmuxRelease
-	// breaker classifies read results and local teardown (lx: SPEC 076).
-	breaker    connBreaker
-	reader     io.ReadCloser
-	created    chan struct{}
-	readerErr  error
-	writer     *io.PipeWriter
-	serverAddr M.Socksaddr
-	closeOnce  sync.Once
-	// lx: 050 — same unkillable-Write exposure as streamConn. The reader is
-	// late-bound (see dialStreamUp), so an expired read deadline must handle
-	// both the bound and the not-yet-bound case.
-	writeDeadline writeDeadline
-	readDeadline  *readDeadline
-	// cancel kills the conn-scoped request context (lx: SPEC 072).
-	cancel context.CancelFunc
-}
-
-func newSplitConn(uploadReader *io.PipeReader, writer *io.PipeWriter, serverAddr M.Socksaddr, xmux *xmuxRelease) *splitConn {
-	conn := &splitConn{
-		xmux:       xmux,
-		breaker:    connBreaker{xmux: xmux},
-		created:    make(chan struct{}),
-		writer:     writer,
-		serverAddr: serverAddr,
-	}
-	conn.writeDeadline.reader = uploadReader
-	conn.readDeadline = newReadDeadline(func() {
-		conn.breaker.localClosed.Store(true) // lx: SPEC 076 — our teardown, not a remote failure
-		select {
-		case <-conn.created:
-			if conn.reader != nil {
-				conn.reader.Close()
-			}
-		default:
-		}
-	})
-	return conn
-}
-
-// setupReader binds the download body (or its error) and releases blocked Reads.
-func (c *splitConn) setupReader(reader io.ReadCloser, err error) {
-	c.reader = reader
-	c.readerErr = hideTransportError(err) // lx: SPEC 082, 104
-	close(c.created)
-}
-
-// fail marks the raise failed; see streamConn.fail (lx: SPEC 072). A dead
-// download side kills the conn as a whole — VLESS can never read a response —
-// so the upload pipe is broken too, freeing any writer parked on it.
-func (c *splitConn) fail(err error) {
-	c.setupReader(nil, err)
-	c.writeDeadline.reader.CloseWithError(err)
-	if c.cancel != nil {
-		c.cancel()
-	}
-	c.xmux.release()
-}
-
-// uploadFailed breaks the upload pipe from the READ half, so the blocked
-// writer surfaces the actual upload error — a write-half CloseWithError hands
-// the writer a bare ErrClosedPipe (io.Pipe's writeCloseError prefers rerr and
-// suppresses werr; see the writeDeadline note). lx: SPEC 072.
-func (c *splitConn) uploadFailed(err error) {
-	c.writeDeadline.reader.CloseWithError(err)
-}
-
-func (c *splitConn) Read(b []byte) (int, error) {
-	// Late-bound reader: synchronise on created, exactly as streamConn.Read does.
-	select {
-	case <-c.created:
-	case <-c.readDeadline.dead:
-		return 0, os.ErrDeadlineExceeded
-	}
-	if c.readerErr != nil {
-		return 0, c.readerErr
-	}
-	n, err := c.reader.Read(b)
-	c.breaker.noteRead(err)                                                  // lx: SPEC 076
-	return n, c.breaker.outboundErr(hideTransportError(err), c.readDeadline) // lx: SPEC 082, 094, 104 — after noteRead: the breaker classifies the raw error
-}
-func (c *splitConn) Write(b []byte) (int, error) { return c.writer.Write(b) }
-
-func (c *splitConn) Close() error {
-	c.closeOnce.Do(func() {
-		c.breaker.localClosed.Store(true) // lx: SPEC 076 — before closing the reader
-		// lx: 050 — drop armed timers before closing, as in streamConn.
-		c.writeDeadline.stop()
-		c.readDeadline.stop()
-		c.writer.Close()
-		// The reader may not be bound yet (see dialStreamUp); a pending
-		// RoundTrip is torn down by the conn-context cancel below.
-		select {
-		case <-c.created:
-			if c.reader != nil {
-				c.reader.Close()
-			}
-		default:
-		}
-		// lx: SPEC 072 — kill the conn-scoped request context (aborts pending
-		// download/upload RoundTrips).
-		if c.cancel != nil {
-			c.cancel()
-		}
-		// lx: 059 — release the pooled connection last, once nothing reads it.
-		c.xmux.release()
-	})
-	return nil
-}
-
-func (c *splitConn) LocalAddr() net.Addr  { return M.Socksaddr{} }
-func (c *splitConn) RemoteAddr() net.Addr { return c.serverAddr }
-
-// lx: 050 — real deadlines (were os.ErrInvalid); see streamConn.
-func (c *splitConn) SetDeadline(t time.Time) error {
-	if err := c.readDeadline.set(t); err != nil {
-		return err
-	}
-	return c.writeDeadline.set(t)
-}
-
-func (c *splitConn) SetReadDeadline(t time.Time) error  { return c.readDeadline.set(t) }
-func (c *splitConn) SetWriteDeadline(t time.Time) error { return c.writeDeadline.set(t) }
-
-// NeedAdditionalReadDeadline: see streamConn — the read deadline is one-shot.
-func (c *splitConn) NeedAdditionalReadDeadline() bool { return true }
 
 // byteReader is a one-shot reader over a byte slice used as a fixed-length
 // request body for packet-up uploads.

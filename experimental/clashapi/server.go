@@ -83,7 +83,7 @@ func NewServer(ctx context.Context, logFactory log.ObservableFactory, options op
 		outbound:                 service.FromContext[adapter.OutboundManager](ctx),
 		endpoint:                 service.FromContext[adapter.EndpointManager](ctx),
 		logger:                   logFactory.NewLogger("clash-api"),
-		httpServer:               newLocalHTTPServer(options.ExternalController, chiRouter),
+		httpServer:               newLocalHTTPServer(options.ExternalController, chiRouter, ctx),
 		trafficManager:           trafficManager,
 		urlTestHistory:           urlTestHistory,
 		clashMode:                clashMode,
@@ -228,13 +228,16 @@ const (
 	sec003LocalMaxBodySize   = 1 << 20
 )
 
-func newLocalHTTPServer(addr string, handler http.Handler) *http.Server {
+func newLocalHTTPServer(addr string, handler http.Handler, baseCtx context.Context) *http.Server {
 	return &http.Server{
 		Addr:              addr,
 		Handler:           handler,
 		ReadHeaderTimeout: sec003LocalHeaderTimeout,
 		IdleTimeout:       sec003LocalIdleTimeout,
 		MaxHeaderBytes:    sec003LocalMaxHeaderSize,
+
+		// lx: SPEC 194 — delay probes see the certificate store and the NTP clock of the core
+		BaseContext: func(net.Listener) context.Context { return baseCtx },
 	}
 }
 

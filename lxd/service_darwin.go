@@ -58,9 +58,20 @@ func userScope() serviceScope {
 		user:     true,
 		plist:    filepath.Join(home, "Library/LaunchAgents", launchdLabel+".plist"),
 		logPath:  filepath.Join(home, "Library/Application Support/sing-box-lxd/lxd.log"),
-		bootTgt:  "gui/" + strconv.Itoa(os.Getuid()),
+		bootTgt:  "gui/" + strconv.Itoa(launchdUserID(os.Getuid(), os.Getenv("SUDO_UID"))),
 		needRoot: false,
 	}
+}
+
+// launchdUserID is the user whose agent the user scope describes: under sudo
+// the home directory stays the caller's, so the domain must be too.
+func launchdUserID(uid int, sudoUID string) int {
+	if uid == 0 {
+		if caller, err := strconv.Atoi(sudoUID); err == nil {
+			return caller
+		}
+	}
+	return uid
 }
 
 func (scope serviceScope) name() string {
@@ -124,10 +135,20 @@ func newServiceEnv(execDir string) (serviceEnv, error) {
 	}, nil
 }
 
-// launchctlSettle bounds how long a (re)load waits for launchd: first for
-// the old job to disappear after bootout, then for bootstrap to stop
-// answering "already in progress".
-const launchctlSettle = 10 * time.Second
+// launchdExitTimeout is the plist's ExitTimeOut: how long launchd waits for
+// the daemon between SIGTERM and SIGKILL. Its own default is 20 s, while a
+// close of the core may take 31 s (SPEC 182) and the post_stop hook comes
+// after it.
+const launchdExitTimeout = serviceStopSeconds * time.Second
+
+const (
+	// launchctlUnloadWait bounds how long a (re)load waits for the old job to
+	// disappear after bootout: all the time launchd gives it to exit.
+	launchctlUnloadWait = launchdExitTimeout + 5*time.Second
+	// launchctlSettle bounds how long it then waits for bootstrap to stop
+	// answering "already in progress".
+	launchctlSettle = 10 * time.Second
+)
 
 // launchctlLoad replaces the job: bootout, wait until launchd has really
 // removed it, bootstrap. `launchctl bootout` returns as soon as the request
@@ -138,8 +159,8 @@ func launchctlLoad(scope serviceScope) error {
 	target := scope.bootTgt + "/" + launchdLabel
 	_ = exec.Command("launchctl", "bootout", target).Run()
 	gone := func() bool { return exec.Command("launchctl", "print", target).Run() != nil }
-	if !waitUntilGone(os.Stdout, gone, launchctlSettle, 250*time.Millisecond) {
-		fmt.Fprintln(os.Stdout, "lxd: the old service is still loaded after", launchctlSettle, "— trying bootstrap anyway")
+	if !waitUntilGone(os.Stdout, gone, launchctlUnloadWait, 250*time.Millisecond) {
+		fmt.Fprintln(os.Stdout, "lxd: the old service is still loaded after", launchctlUnloadWait, "— trying bootstrap anyway")
 	}
 	deadline := time.Now().Add(launchctlSettle)
 	for {
@@ -248,7 +269,8 @@ func InstallServiceCopy(execDir string, dryRun bool) error {
 }
 
 // UninstallService removes whichever scope is present (tries user first — no
-// sudo — then system). State (trusted clients, last-good, keys) is KEPT unless
+// sudo — then system). As root it removes the system scope only: the agent, its
+// plist and state lie in a user's folder, which root does not touch. State (trusted clients, last-good, keys) is KEPT unless
 // purge is set, so a reinstall preserves enrollment; a non-interactive hint
 // points at --purge rather than prompting (this runs from scripts/services with
 // no TTY to answer a Y/N). dryRun reports what would be removed and stops
@@ -536,9 +558,14 @@ func chownSupportDir(out io.Writer, supportDir string) error {
 func (env serviceEnv) uninstall(purge bool, keepCopy bool, dryRun bool) error {
 	out := env.out
 	removedAny := false
+	agentLeft := ""
 	var copyDirs []string
 	for _, scope := range []serviceScope{env.user, env.system} {
 		if _, statErr := os.Stat(scope.plist); statErr != nil {
+			continue
+		}
+		if scope.user && env.root {
+			agentLeft = scope.plist
 			continue
 		}
 		if !scope.user {
@@ -586,6 +613,14 @@ func (env serviceEnv) uninstall(purge bool, keepCopy bool, dryRun bool) error {
 		}
 	}
 
+	if agentLeft != "" {
+		left := "the per-user agent " + agentLeft + " is left in place: root does not touch a user's folder; remove it without sudo, as that user: sing-box lxd --service=uninstall"
+		if _, copyFound, _ := readInstallMarker(env.execDir); !removedAny && !copyFound {
+			return E.New(left)
+		}
+		fmt.Fprintln(out, "lxd:", left)
+	}
+
 	// The copy: the plist program's directory and the exec dir, each only on
 	// a sidecar match. A copy only (no plist) goes by the same rule; with
 	// keepCopy it stays and its sidecar is unbound from the plist instead.
@@ -607,7 +642,7 @@ func (env serviceEnv) uninstall(purge bool, keepCopy bool, dryRun bool) error {
 			return err
 		}
 	}
-	if !removedAny {
+	if !removedAny && agentLeft == "" {
 		fmt.Fprintln(out, "lxd: no installed service found")
 	}
 	return nil
@@ -1046,13 +1081,15 @@ func buildPlist(label string, programArgs []string, logPath string) string {
     <true/>
     <key>KeepAlive</key>
     <true/>
+    <key>ExitTimeOut</key>
+    <integer>%d</integer>
     <key>StandardOutPath</key>
     <string>%s</string>
     <key>StandardErrorPath</key>
     <string>%s</string>
 </dict>
 </plist>
-`, plistEscape(label), args.String(), plistEscape(logPath), plistEscape(logPath))
+`, plistEscape(label), args.String(), launchdExitTimeout/time.Second, plistEscape(logPath), plistEscape(logPath))
 }
 
 func plistEscape(s string) string {

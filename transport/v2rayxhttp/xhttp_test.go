@@ -34,10 +34,7 @@ func clientWith(t *testing.T, mode string, padRange intRange, opts metaOptions) 
 
 func mustRequest(t *testing.T, c *Client, method, sessionID, seqStr string) *http.Request {
 	t.Helper()
-	req, err := c.newRequest(context.Background(), method, sessionID, seqStr, nil)
-	if err != nil {
-		t.Fatalf("newRequest: %v", err)
-	}
+	req := c.newRequest(context.Background(), method, sessionID, seqStr, nil)
 	return req
 }
 
@@ -341,12 +338,16 @@ func TestValidationAccepts(t *testing.T) {
 // falls back to POST (and warns) so the rest of the config still loads. lx: SPEC 002.
 func TestUplinkGetFallsBackToPostOutsidePacketUp(t *testing.T) {
 	for _, mode := range []string{modeAuto, modeStreamUp, modeStreamOne} {
-		m, err := normalizeMeta(metaOptions{UplinkHTTPMethod: "GET"}, mode)
+		var warnings int
+		m, err := normalizeMeta(metaOptions{UplinkHTTPMethod: "GET", Warn: func(string) { warnings++ }}, mode)
 		if err != nil {
 			t.Fatalf("mode %s: GET outside packet-up should NOT error (fall back to POST), got: %v", mode, err)
 		}
 		if m.uplinkHTTPMethod != http.MethodPost {
 			t.Fatalf("mode %s: expected fallback to POST, got %q", mode, m.uplinkHTTPMethod)
+		}
+		if warnings != 1 {
+			t.Fatalf("mode %s: %d warnings about the fallback, want 1", mode, warnings)
 		}
 	}
 	// In packet-up GET is honoured (no fallback).

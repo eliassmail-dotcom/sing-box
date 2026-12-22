@@ -1,6 +1,7 @@
 package clashapi
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -110,7 +111,7 @@ func TestSec003AuthenticationEmptySecretStaysOpen(t *testing.T) {
 }
 
 func TestSec003LocalHTTPServerTimeouts(t *testing.T) {
-	server := newLocalHTTPServer("127.0.0.1:9090", http.NotFoundHandler())
+	server := newLocalHTTPServer("127.0.0.1:9090", http.NotFoundHandler(), context.Background())
 	if server.ReadHeaderTimeout != sec003LocalHeaderTimeout || server.ReadHeaderTimeout <= 0 {
 		t.Fatalf("ReadHeaderTimeout: got %v, want %v", server.ReadHeaderTimeout, sec003LocalHeaderTimeout)
 	}

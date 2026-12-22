@@ -38,6 +38,14 @@ const coreCloseHardLimit = 30 * time.Second
 // record; past it the process exits without them.
 const coreCloseWriteBudget = time.Second
 
+// serviceStopSeconds is how long a service manager lets the daemon stop
+// before SIGKILL in our templates: term_timeout of procd (5 s by default) and
+// ExitTimeOut of launchd (20 s by default, service_darwin.go). It is the
+// longest close of the core with the record of its exit (31 s, SPEC 182
+// rule 5), then the post_stop hook with its default budget (15 s, SPEC 135),
+// then shutdownGrace, rounded up.
+const serviceStopSeconds = 50
+
 // The operations whose close the deadline names. A reload by signal is an
 // apply; the rollback inside an apply is part of the apply.
 const (

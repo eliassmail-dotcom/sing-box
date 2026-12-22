@@ -7,8 +7,8 @@ func TestMigrateSmartSelection(t *testing.T) {
 	const smart = "Авто · Умный"
 	for _, tc := range []struct {
 		group, selected string
-		tags []string
-		want string
+		tags            []string
+		want            string
 	}{
 		{"Стратегия", old, []string{"base", smart}, smart},
 		{"Стратегия", old, []string{"base", old, smart}, old},

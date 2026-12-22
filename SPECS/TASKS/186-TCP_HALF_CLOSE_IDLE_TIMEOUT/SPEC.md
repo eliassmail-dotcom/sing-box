@@ -7,7 +7,7 @@
 | Field | Value |
 |-------|-------|
 | Type | B (bug) — upstream: after one direction of a TCP connection ends, the core waits for the other one without a limit |
-| Status | I (implemented) — rule tests under `-race`; NanoPi stand on both lines passed on 2026-12-13 (acceptance item 6). Not checked: on an Android device, with real WARP, the cost through a tunnel |
+| Status | I (implemented) — rule tests under `-race`; NanoPi stand on both lines passed on 2026-12-13 (acceptance item 6). Not checked: on an Android device, with real WARP, the cost through a tunnel. Released in `v1.14.9-lx.56` |
 | Source | a user report 2026-12-13: core memory 351 MB against a 200 MB limit, 4665 goroutines in `route.(*ConnectionManager).connectionCopy`. The NanoPi stand of 2026-12-13 (200 connections per run) reproduced it on `direct`, WireGuard and MASQUE of the 1.15 line and on WireGuard of the 1.14 line. The limit — the owner's decision 2026-12-13 |
 | Logic | [ALGORITHM.md](ALGORITHM.md) is the source of truth for the rules; this file retells them |
 
@@ -29,7 +29,7 @@ field this ended with thousands of goroutines and the memory limit exceeded.
 
 | Before | Now |
 |---|---|
-| One side finished, the core waits for the other without a limit | One side finished cleanly (no error); if then no byte passes in either direction for **2 minutes**, the core closes the whole connection. While data flows the timer restarts and the connection lives without a limit |
+| One side finished, the core waits for the other without a limit | One side finished cleanly (no error); if then no byte passes in either direction for 2 minutes, the core closes the whole connection. While data flows the timer restarts and the connection lives without a limit |
 
 - Both directions alike: the application finished first or the remote side did.
 - TCP only (`NewConnection`); UDP is not touched.
@@ -63,15 +63,16 @@ insertions in `route/conn.go` — the wrap in `NewConnection` and the arming at 
 end of the clean branch of `finishConnectionCopy`. No build tag, as with the
 other hotfixes of upstream behaviour ([161](../161-HTTP_CONNECT_OUTAGE_LEAK/SPEC.md), [177](../177-DNS_UDP_QUERY_RETRANSMIT/SPEC.md)).
 
-## Out of scope
+## The splice path of the 1.15 line
 
-On the 1.15 line a tun inbound with the `go` stack and an outbound with a kernel
-socket (`direct`) is relayed by `tun.GoConn.Splice` inside sing-tun, bypassing
-`finishConnectionCopy`; by reading its code that path has no limit for a
-half-closed connection either. This task does not cover it. The NanoPi stand
-confirmed it: through this path 200 half-closed connections stay held with or
-without the fix (201 sockets in FIN_WAIT2, one fd and about 10 KB RSS each, no
-goroutines, no `connectionCopy`).
+On the 1.15 line a tun inbound with the `go` stack and an outbound that ends in a
+kernel socket (`direct`, trojan and v2ray-http without TLS) is relayed by
+`tun.GoConn.Splice` inside sing-tun, bypassing `finishConnectionCopy`. Part 2 of
+this task covers it there: the same 2-minute limit, in the sing-tun fork (branch
+`lx-1.15`, `stack_go_splice_idle.go` and four `// lx:` lines in
+`stack_go_splice.go`). Rules — [ALGORITHM.md §11 on `lx-1.15`](https://github.com/Leadaxe/sing-box-lx/blob/lx-1.15/SPECS/TASKS/186-TCP_HALF_CLOSE_IDLE_TIMEOUT/ALGORITHM.md#11-the-splice-path-of-the-115-line).
+The 1.14 line has no such path: its sing-tun has no `go` stack, and the core has
+no `spliceConnection`.
 
 ## Acceptance
 

@@ -349,4 +349,22 @@ func waitUntil(t *testing.T, cond func() bool) {
 	t.Fatal("condition not met in time")
 }
 
+// penaltyURLTest wraps g into a URLTest whose DialContext and ListenPacket the
+// tests call; closer is a connection of the group, closed by an Interrupt.
+func penaltyURLTest(g *URLTestGroup) (*URLTest, *reselectCloser) {
+	closer := &reselectCloser{}
+	g.interruptGroup.Add(closer, false)
+	return &URLTest{outbound: g.outbound, logger: logger.NOP(), group: g}, closer
+}
+
+// waitRunsIdle waits until no run of the group is in flight (a complaint).
+func waitRunsIdle(t *testing.T, g *URLTestGroup) {
+	t.Helper()
+	waitUntil(t, func() bool {
+		g.runs.access.Lock()
+		defer g.runs.access.Unlock()
+		return !g.runs.running
+	})
+}
+
 // lx:end SPEC 054

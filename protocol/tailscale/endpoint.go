@@ -37,6 +37,7 @@ import (
 	"github.com/sagernet/sing-tun"
 	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/bufio"
+	"github.com/sagernet/sing/common/canceler"
 	"github.com/sagernet/sing/common/control"
 	E "github.com/sagernet/sing/common/exceptions"
 	F "github.com/sagernet/sing/common/format"
@@ -469,7 +470,7 @@ func (t *Endpoint) postStart(scope *adapter.Scope) error {
 	if err != nil {
 		return err
 	}
-	scope.Add(t.closeServerLx) // lx: SPEC 178 close the netstack queue first, was t.server.Close
+	scope.Add(t.server.Close)
 	if t.network.InterfaceMonitor() != nil {
 		netMon := t.server.Sys().NetMon.Get()
 		interfaceFinder := t.network.InterfaceFinder()
@@ -563,7 +564,7 @@ func (t *Endpoint) postStart(scope *adapter.Scope) error {
 				source := M.SocksaddrFrom(src.Addr(), src.Port())
 				destination := M.SocksaddrFrom(dst.Addr(), dst.Port())
 				packetConn := bufio.NewUnbindPacketConnWithAddr(conn, destination)
-				t.newInboundPacketConnectionLx(ctx, packetConn, source, destination) // lx: SPEC 179
+				t.NewPacketConnectionEx(ctx, packetConn, source, destination, nil)
 			}, true
 		}
 	}
@@ -1002,7 +1003,6 @@ func (t *Endpoint) NewPacketConnectionEx(ctx context.Context, conn N.PacketConn,
 	var metadata adapter.InboundContext
 	metadata.Inbound = t.Tag()
 	metadata.InboundType = t.Type()
-	metadata.InboundUDPTimeout = t.udpTimeout
 	metadata.Source = source
 	originDestination := destination
 	destinationAddress := tsaddr.UnmapVia(destination.Addr)
@@ -1024,6 +1024,7 @@ func (t *Endpoint) NewPacketConnectionEx(ctx context.Context, conn N.PacketConn,
 	metadata.Destination = destination
 	t.logger.InfoContext(ctx, "inbound packet connection from ", source)
 	t.logger.InfoContext(ctx, "inbound packet connection to ", metadata.Destination)
+	ctx, conn = canceler.NewPacketConn(ctx, conn, t.udpTimeout)
 	t.router.RoutePacketConnectionEx(ctx, conn, metadata, onClose)
 }
 

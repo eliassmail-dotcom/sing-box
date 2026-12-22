@@ -1,11 +1,11 @@
-// Package chain — outbound `chain` (lx: SPEC 073 / 165, FEATURE 015).
+// Package chain is the outbound `chain` (lx: SPEC 073 / 165, FEATURE 015).
 //
-// Позиции outbounds идут в порядке пакета: [0] — вход (касается реальной сети,
-// используется как есть), последний — выход. Цепочка — перезапись `detour` при
-// загрузке конфига (rewrite.go): каждый узел позиции i ≥ 1 получает detour на
-// хоп "<chain>#<i-1>", хопы добавляются в общий список исходящих. В рантайме
-// цепочка дозванивается через свой верхний хоп и держит выключение позиций
-// (SPEC 075); копий узлов нет.
+// The positions in outbounds go in packet order: [0] is the entry (it touches
+// the real network and is used as is), the last one is the exit. A chain is a
+// rewrite of `detour` at config load (rewrite.go): every node of a position
+// i >= 1 gets a detour onto the hop "<chain>#<i-1>", the hops join the common
+// list of outbounds. At runtime the chain dials through its top hop and keeps
+// the switched-off positions (SPEC 075); there are no copies of nodes.
 package chain
 
 import (
@@ -59,8 +59,11 @@ type Chain struct {
 	// through directDialer. The hops dial before the chain starts (a WG node
 	// on a position handshakes at its own start), so the persisted set is
 	// loaded on first use, not at Start.
-	disabled          []atomic.Bool
-	loadDisabledOnce  sync.Once
+	disabled         []atomic.Bool
+	loadDisabledOnce sync.Once
+	// toggleAccess covers a toggle with the write of the set it leaves. Not
+	// access: every dial takes that one, and the write goes to disk.
+	toggleAccess      sync.Mutex
 	directOnce        sync.Once
 	directDialer      N.Dialer
 	directErr         error
@@ -152,9 +155,9 @@ func (c *Chain) DialContext(ctx context.Context, network string, destination M.S
 		c.stats.errors.Add(1)
 		return nil, err
 	}
-	// SPEC 075: register the top-level connection so a position toggle can
-	// interrupt it (selector semantics).
-	return c.interruptGroup.NewConn(conn, interrupt.IsExternalConnectionFromContext(ctx)), nil
+	// SPEC 075: the hop has registered the connection in the interrupt group,
+	// with the external mark of this ctx.
+	return conn, nil
 }
 
 func (c *Chain) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
@@ -169,7 +172,7 @@ func (c *Chain) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.
 		c.stats.errors.Add(1)
 		return nil, err
 	}
-	return c.interruptGroup.NewPacketConn(conn, interrupt.IsExternalConnectionFromContext(ctx)), nil
+	return conn, nil
 }
 
 // NewConnection / NewPacketConnection mark inbound (user) traffic as external
@@ -186,8 +189,8 @@ func (c *Chain) NewPacketConnection(ctx context.Context, conn N.PacketConn, meta
 	c.connection.NewPacketConnection(ctx, c, conn, metadata, onClose)
 }
 
-// resolvedLeaf — узел, который позиция выберет сейчас (через Now() групп), или
-// nil, если группа без выбора.
+// resolvedLeaf is the node the position would pick now (through the groups' own
+// selection), nil when a group has none.
 func (c *Chain) resolvedLeaf(state *chainState, position int) adapter.Outbound {
 	seen := make(map[string]bool)
 	target := state.targets[position]
@@ -219,7 +222,7 @@ func (c *Chain) resolvedLeafTag(position int) string {
 	return c.tags[position]
 }
 
-// ChainPath — путь по непрозрачным позициям в порядке пакета.
+// ChainPath is the path over the positions that carry traffic, in packet order.
 func (c *Chain) ChainPath() []string {
 	state := c.state.Load()
 	if state == nil {
@@ -275,6 +278,7 @@ func (c *Chain) loadDisabled() {
 	}
 }
 
+// persistDisabled writes the whole set; the caller holds toggleAccess.
 func (c *Chain) persistDisabled() {
 	store := c.disabledStore()
 	if store == nil {
@@ -299,9 +303,19 @@ func (c *Chain) SetPositionEnabled(position int, enabled bool) error {
 	if position < 0 || position >= len(c.tags) {
 		return E.New("position ", position, " out of range [0, ", len(c.tags)-1, "]")
 	}
+	if c.togglePosition(position, enabled) {
+		c.interruptGroup.Interrupt(c.interruptExternal)
+	}
+	return nil
+}
+
+// togglePosition reports whether the position changed.
+func (c *Chain) togglePosition(position int, enabled bool) bool {
+	c.toggleAccess.Lock()
+	defer c.toggleAccess.Unlock()
 	c.loadDisabledOnce.Do(c.loadDisabled)
 	if c.disabled[position].Swap(!enabled) == !enabled {
-		return nil
+		return false
 	}
 	if enabled {
 		c.logger.Info("position ", position, " (", c.tags[position], ") enabled")
@@ -309,8 +323,7 @@ func (c *Chain) SetPositionEnabled(position int, enabled bool) error {
 		c.logger.Info("position ", position, " (", c.tags[position], ") disabled")
 	}
 	c.persistDisabled()
-	c.interruptGroup.Interrupt(c.interruptExternal)
-	return nil
+	return true
 }
 
 // direct is the dialer of a disabled entry (Х5): a plain dialer with default

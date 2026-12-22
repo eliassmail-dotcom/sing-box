@@ -26,6 +26,7 @@ import (
 	"github.com/sagernet/sing-box/adapter/outbound"
 	"github.com/sagernet/sing-box/common/dialer"
 	"github.com/sagernet/sing-box/common/lxdatagram"
+	"github.com/sagernet/sing-box/common/lxmss"
 	"github.com/sagernet/sing-box/common/lxsniffguard"
 	"github.com/sagernet/sing-box/common/tls"
 	C "github.com/sagernet/sing-box/constant"
@@ -162,6 +163,12 @@ type session struct {
 	activity atomic.Int64
 	teardown sync.Once
 	opened   time.Time // lx: SPEC 139 — the age of a reused tunnel
+	// The writers of the two pumps into the stack: inbound packets and the ICMP
+	// replies to outbound ones. Made before the pumps start: closing the device
+	// clears the dispatcher they need. nil when the device is not the stack.
+	inbound *wireguard.CoalescingWriter
+	replies *wireguard.CoalescingWriter
+	path    *pathWidth // lx: SPEC 197 — nil when the MSS of our SYNs is left alone
 }
 
 func (s *session) markActivity(now int64) { s.activity.Store(now) }
@@ -491,9 +498,17 @@ func (o *Outbound) ensureSession(ctx context.Context) (*session, error) {
 		return nil, errOutboundClosed
 	}
 	if s := o.sess; s != nil {
+		// The caller is about to use the session: the idle watcher, which
+		// decides under stateMu, must not take it away before the first packet.
+		s.markActivity(time.Now().UnixNano())
 		o.stateMu.Unlock()
 		o.traceTunnelReusedLx(ctx, s) // lx: SPEC 139 — REUSED `auth` with the tunnel's age
 		return s, nil
+	}
+	if err := ctx.Err(); err != nil {
+		// The caller's time ran out in the queue for runMu.
+		o.stateMu.Unlock()
+		return nil, err
 	}
 	// lx: SPEC 146 — the connect runs under a context Close can cancel, so a
 	// closing outbound does not wait for a dial parked in a detour or a
@@ -508,32 +523,25 @@ func (o *Outbound) ensureSession(ctx context.Context) (*session, error) {
 		connectCancel()
 	}()
 
-	device, err := wireguard.NewDevice(wireguard.DeviceOptions{
-		Context: o.ctx,
-		Logger:  o.logger,
-		MTU:     o.mtu,
-		Address: o.prefixes,
-	})
-	if err != nil {
-		return nil, E.Cause(err, "create userspace stack")
-	}
-	if err = device.Start(); err != nil {
-		return nil, E.Cause(err, "start userspace stack")
-	}
-
 	// Transport-phase logging: the dial failure mode (UDP left the device vs. no
 	// reply came back) is otherwise invisible without a goroutine dump. lx: SPEC 021.
 	network := o.effectiveNetwork()
 	o.logger.DebugContext(ctx, "masque: establishing ", network, " tunnel to ", o.server, " (sni=", o.tlsConfig.ServerName, ")")
-	var closer io.Closer
-	var ipConn masque.IpConn
-	closer, ipConn, network, err = o.connect(connectCtx, network)
+	closer, ipConn, network, err := o.connect(connectCtx, network)
 	if err != nil {
 		o.logger.WarnContext(ctx, "masque: ", network, " tunnel to ", o.server, " failed: ", err)
-		_ = device.Close()
 		return nil, err
 	}
 	o.logger.InfoContext(ctx, "masque: ", network, " tunnel established to ", o.server)
+
+	// The stack comes after the tunnel: a dial that fails (a dead server, the
+	// probes of a group) must not build and drop one each time.
+	device, err := o.startDevice()
+	if err != nil {
+		_ = ipConn.Close()
+		_ = closer.Close()
+		return nil, err
+	}
 
 	sessCtx, cancel := context.WithCancel(o.ctx)
 	s := &session{
@@ -543,6 +551,10 @@ func (o *Outbound) ensureSession(ctx context.Context) (*session, error) {
 		ctx:    sessCtx,
 		cancel: cancel,
 		opened: time.Now(), // lx: SPEC 139
+		path:   tunnelPath(closer),
+
+		inbound: wireguard.NewCoalescingWriter(device),
+		replies: wireguard.NewCoalescingWriter(device),
 	}
 	s.markActivity(time.Now().UnixNano())
 	o.stateMu.Lock()
@@ -563,6 +575,24 @@ func (o *Outbound) ensureSession(ctx context.Context) (*session, error) {
 	}
 
 	return s, nil
+}
+
+// startDevice builds and starts the userspace stack of a session.
+func (o *Outbound) startDevice() (wireguard.Device, error) {
+	device, err := wireguard.NewDevice(wireguard.DeviceOptions{
+		Context: o.ctx,
+		Logger:  o.logger,
+		MTU:     o.mtu,
+		Address: o.prefixes,
+	})
+	if err != nil {
+		return nil, E.Cause(err, "create userspace stack")
+	}
+	if err = device.Start(); err != nil {
+		_ = device.Close()
+		return nil, E.Cause(err, "start userspace stack")
+	}
+	return device, nil
 }
 
 // teardownSession closes the session's tunnel + stack and clears it as current
@@ -627,8 +657,16 @@ func (o *Outbound) idleWatcher(s *session) {
 		case <-s.ctx.Done():
 			return
 		case <-ticker.C:
+			// Decide and withdraw the session in one step under stateMu: a dial
+			// either marks it before the decision or finds no session at all.
+			o.stateMu.Lock()
 			idleFor := time.Duration(time.Now().UnixNano() - s.activity.Load())
-			if idleFor >= o.idleTimeout {
+			idle := idleFor >= o.idleTimeout
+			if idle && o.sess == s {
+				o.sess = nil
+			}
+			o.stateMu.Unlock()
+			if idle {
 				o.logger.DebugContext(o.ctx, "masque: idle-suspend tunnel after ", idleFor)
 				o.teardownSession(s)
 				return
@@ -751,12 +789,13 @@ func (o *Outbound) connect(ctx context.Context, network string) (io.Closer, masq
 			o.logger.InfoContext(ctx, "masque: h3 to ", o.server, " did not come up (", h3Err, "); falling back to h2")
 		}
 	case <-budgetC:
-		// Leg still running — possibly wedged. Abandon it, do not wait.
+		// Leg still running — possibly wedged. Do not wait for it, but do not
+		// cancel it either: until h2 is up it is the only other way to a tunnel;
+		// if h2 fails, a slow but alive h3 may still rescue the connection. The
+		// exhausted budget itself is the evidence for Sniff Guard (h3Err above).
 		h3Err = E.New("h3 handshake exceeded ", o.autoH3Delay)
 		o.logger.InfoContext(ctx, "masque: ", h3Err, " to ", o.server, "; falling back to h2 (h3 attempt abandoned)")
-		// An internally exhausted H3 budget is evidence for Sniff Guard,
-		// unlike cancellation of the parent connection.
-		h3Cancel(context.DeadlineExceeded)
+
 	case <-ctx.Done():
 		h3Cancel(nil)
 		drainH3()
@@ -776,6 +815,7 @@ func (o *Outbound) connect(ctx context.Context, network string) (io.Closer, masq
 			// kept this Outbound — and the Box behind o.ctx — reachable after
 			// Close (issue #52).
 			if !h3Returned {
+				h3Cancel(nil) // h2 is up: the late leg has nothing left to give
 				drainH3()
 			}
 			o.rememberNetwork("h2")
@@ -797,7 +837,12 @@ func (o *Outbound) connect(ctx context.Context, network string) (io.Closer, masq
 				o.rememberNetwork("h3")
 				return outcome.closer, outcome.ipConn, "h3", nil
 			}
-			h3Err = outcome.err
+			if h3Err == nil {
+				h3Err = outcome.err
+			} else {
+				// Keep why h3 was left, next to what the leg ended with.
+				h3Err = E.Cause(outcome.err, h3Err)
+			}
 		case <-ctx.Done():
 			drainH3()
 		}
@@ -876,10 +921,6 @@ func (o *Outbound) forgetNetwork() {
 
 // lx:end masque-auto
 
-func (o *Outbound) connectH3(ctx context.Context) (io.Closer, masque.IpConn, error) {
-	return o.connectH3WithBudget(ctx, 0)
-}
-
 // connectH3WithBudget dials h3, optionally capping the QUIC handshake.
 //
 // lx: SPEC 074 — the budget starts once the UDP socket is up, deliberately: the
@@ -951,6 +992,13 @@ func (o *Outbound) connectH3Once(ctx context.Context, handshakeBudget time.Durat
 	// wrappers and before quic-go's first Initial: the decoy datagram ahead of
 	// it, or the second Initial held back.
 	rawConn, sniffGuard := lxdatagram.GuardQUIC(lxsniffguard.AttemptFromContext(ctx), udpConn, carrier, rawConn, o.logger)
+	// lx: SPEC 197 — the outermost wrapper, so it sees every datagram quic-go
+	// reads, batched or not.
+	var path *pathWidth
+	if o.profile.RequestProtocol == masque.ProfileCloudflare().RequestProtocol {
+		path = &pathWidth{logger: o.logger}
+		rawConn = path.watch(rawConn)
+	}
 	quicStage := o.beginQUICLx(ctx) // lx: SPEC 139 — `quic` stage
 	quicConn, err := quic.DialEarly(handshakeCtx, bufio.NewUnbindPacketConn(rawConn), udpConn.RemoteAddr(), o.tlsConfig, o.quicConfig)
 	quicStage.End(err) // lx: SPEC 139
@@ -966,7 +1014,7 @@ func (o *Outbound) connectH3Once(ctx context.Context, handshakeBudget time.Durat
 		if err != nil {
 			return nil, nil, err
 		}
-		return &h3Closer{transport: tr, rawConn: udpConn}, ipConn, nil
+		return &h3Closer{transport: tr, rawConn: udpConn, path: path}, ipConn, nil
 	})
 	endAuthLx(authStage, err) // lx: SPEC 139
 	if err != nil {
@@ -1043,14 +1091,23 @@ func (o *Outbound) pumpToTunnel(s *session) {
 			return
 		}
 		s.markActivity(time.Now().UnixNano())
+		narrow := s.path.narrow() // lx: SPEC 197
 		for i := 0; i < count; i++ {
-			icmp, werr := s.ipConn.WritePacket(bufs[i][:sizes[i]])
+			packet := bufs[i][:sizes[i]]
+			if narrow {
+				lxmss.LowerIPv6(packet, lxmss.NarrowMSS)
+			}
+			icmp, werr := s.ipConn.WritePacket(packet)
 			if werr != nil {
 				o.pumpFatal(s, "write to tunnel", werr)
 				return
 			}
 			if len(icmp) > 0 {
-				_, _ = device.Write([][]byte{icmp}, 0)
+				if s.replies != nil {
+					s.replies.Write([][]byte{icmp})
+				} else {
+					_, _ = device.Write([][]byte{icmp}, 0)
+				}
 			}
 		}
 	}
@@ -1064,7 +1121,6 @@ func (o *Outbound) pumpFromTunnel(s *session) {
 	// through GRO where the device is the userspace stack: TCP then handles and
 	// acknowledges one merged segment instead of each 1280-byte packet.
 	queued, _ := s.ipConn.(interface{ ReadQueuedPacket() []byte })
-	coalescing := wireguard.NewCoalescingWriter(s.device)
 	batch := make([][]byte, 0, pumpBatchSize)
 	for s.ctx.Err() == nil {
 		packet, err := s.ipConn.ReadPacket()
@@ -1083,8 +1139,8 @@ func (o *Outbound) pumpFromTunnel(s *session) {
 				batch = append(batch, next)
 			}
 		}
-		if coalescing != nil {
-			coalescing.Write(batch)
+		if s.inbound != nil {
+			s.inbound.Write(batch)
 		} else if _, err = s.device.Write(batch, 0); err != nil {
 			o.pumpFatal(s, "write to stack", err)
 			return
@@ -1108,17 +1164,22 @@ func (o *Outbound) pumpFatal(s *session, op string, err error) {
 }
 
 func (o *Outbound) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
+	// The userspace stack operates at L3 and cannot resolve domains; resolve
+	// here (as the WireGuard endpoint does) and dial the resulting IPs. Before
+	// the session is taken: a slow answer must not outlast its idle window.
+	var addresses []netip.Addr
+	if destination.IsDomain() {
+		var err error
+		addresses, err = o.lookup(ctx, destination.Fqdn)
+		if err != nil {
+			return nil, err
+		}
+	}
 	s, err := o.ensureSession(ctx)
 	if err != nil {
 		return nil, err
 	}
-	// The userspace stack operates at L3 and cannot resolve domains; resolve
-	// here (as the WireGuard endpoint does) and dial the resulting IPs.
 	if destination.IsDomain() {
-		addresses, err := o.lookup(ctx, destination.Fqdn)
-		if err != nil {
-			return nil, err
-		}
 		return N.DialSerial(ctx, s.device, network, destination, addresses)
 	}
 	if !destination.Addr.IsValid() {
@@ -1128,15 +1189,19 @@ func (o *Outbound) DialContext(ctx context.Context, network string, destination 
 }
 
 func (o *Outbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
+	var addresses []netip.Addr
+	if destination.IsDomain() { // before the session is taken, as in DialContext
+		var err error
+		addresses, err = o.lookup(ctx, destination.Fqdn)
+		if err != nil {
+			return nil, err
+		}
+	}
 	s, err := o.ensureSession(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if destination.IsDomain() {
-		addresses, err := o.lookup(ctx, destination.Fqdn)
-		if err != nil {
-			return nil, err
-		}
 		packetConn, destinationAddress, err := N.ListenSerial(ctx, s.device, destination, addresses)
 		if err != nil {
 			return nil, err
@@ -1197,6 +1262,7 @@ func (o *Outbound) Close() error {
 type h3Closer struct {
 	transport io.Closer
 	rawConn   net.Conn
+	path      *pathWidth // lx: SPEC 197
 }
 
 func (c *h3Closer) Close() error {

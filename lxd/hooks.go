@@ -162,7 +162,9 @@ type hookRunner struct {
 	skipOwnerCheck bool
 	baseEnv        []string
 	store          *store
-	lstat          func(string) (ownerInfo, error)
+	// paths is where an untrusted logDir is reported; nil in unit tests.
+	paths *pathGate
+	lstat func(string) (ownerInfo, error)
 	// run executes one hook: exit code, whether it timed out, or an error
 	// when the process could not be started at all. The platform provides it
 	// (hooks_unix.go); tests may swap it.
@@ -173,7 +175,7 @@ type hookRunner struct {
 }
 
 // newHookRunner prepares <state_dir>/hooks: the directory 0755, a stub for
-// every missing event 0755, the log directory. Done whether or not the hooks
+// every missing event 0755. Done whether or not the hooks
 // are enabled, so the admin sees where to write; with enabled=false the
 // runner then does nothing but log one Info line here.
 func newHookRunner(config *HooksConfig, stateDir, logFile string, baseEnv []string, stateStore *store) (*hookRunner, error) {
@@ -199,13 +201,9 @@ func newHookRunner(config *HooksConfig, stateDir, logFile string, baseEnv []stri
 			return nil, E.Cause(err, "chmod hook stub ", path)
 		}
 	}
-	logDir := hookLogDir(logFile, dir)
-	if err := os.MkdirAll(logDir, 0o700); err != nil {
-		return nil, E.Cause(err, "create hook log directory ", logDir)
-	}
 	runner := &hookRunner{
 		dir:            dir,
-		logDir:         logDir,
+		logDir:         hookLogDir(logFile, dir),
 		enabled:        config != nil && config.Enabled,
 		timeout:        config.timeout(),
 		skipOwnerCheck: config != nil && config.UnsafeSkipOwnerCheck,
@@ -242,6 +240,15 @@ func hookLogDir(logFile, hookDir string) string {
 	return filepath.Join(hookDir, "log")
 }
 
+// logTrusted checks the log directory before a hook writes into it, creates a
+// missing one and reports a failure. The hook runs either way: only its
+// output is not kept.
+func (r *hookRunner) logTrusted() bool {
+	problem := checkOutcomeDir(r.logDir)
+	r.paths.record(gateHookLog, r.logDir, problem, "")
+	return problem == nil
+}
+
 func (r *hookRunner) snapshotPath() string { return filepath.Join(r.dir, "core_snapshot.json") }
 func (r *hookRunner) lockPath() string     { return filepath.Join(r.dir, ".lock") }
 
@@ -268,7 +275,7 @@ func (r *hookRunner) record(event hookEvent, outcome hookOutcome) {
 }
 
 // configured reports whether the hook file is the admin's: present and not
-// byte-for-byte the embedded stub. The detail names the skip reason.
+// byte-for-byte the embedded stub, this version's or an earlier one's. The detail names the skip reason.
 func (r *hookRunner) configured(event hookEvent) (bool, string) {
 	content, err := os.ReadFile(filepath.Join(r.dir, string(event)))
 	if err != nil {
@@ -277,8 +284,10 @@ func (r *hookRunner) configured(event hookEvent) (bool, string) {
 		}
 		return false, "not configured (" + err.Error() + ")"
 	}
-	if bytes.Equal(content, hookStub(event)) {
-		return false, "not configured (stub unchanged)"
+	for _, stub := range [][]byte{hookStub(event), hookStubBefore20261222(event)} {
+		if bytes.Equal(content, stub) {
+			return false, "not configured (stub unchanged)"
+		}
 	}
 	return true, ""
 }
@@ -342,7 +351,10 @@ func (r *hookRunner) fire(event hookEvent, origin hookOrigin, current, previous 
 		"LXD_TUN_AUTO_ROUTE_PREV="+previous.TunAutoRoute,
 		"LXD_ERROR="+errorText,
 	)
-	logPath := filepath.Join(r.logDir, string(event)+".log")
+	logPath := ""
+	if r.logTrusted() {
+		logPath = filepath.Join(r.logDir, string(event)+".log")
+	}
 	log.Info(label, " (reason ", origin.reason, ") started")
 	startedAt := time.Now()
 	exitCode, timedOut, err := withHookLock(r.lockPath(), func() (int, bool, error) {
@@ -584,23 +596,24 @@ type hookStubSpec struct {
 var hookStubSpecs = map[hookEvent]hookStubSpec{
 	hookPreStart: {
 		when:    "before the core starts (there is no core yet)",
-		reasons: "boot | start",
+		reasons: "boot | start | apply | sighup (the last two: a config applied while no core was running)",
 		failure: "a non-zero exit CANCELS the start (fail-closed); no side effects belong here — this is a precondition gate",
 		current: "explicit interface_name only, usually empty: the actual name does not exist yet",
 	},
 	hookPostStart: {
 		when:    "after the core came up — tun and routes already exist",
-		reasons: "boot | start",
+		reasons: "boot | start | apply | sighup (the last two: a config applied while no core was running) | rollback (that config did not come up, last-good did)",
 		failure: "a non-zero exit is logged and marked in /admin/status; the core keeps running",
 		current: "actual interface names (utunN / tunN)",
+		errVar:  "set on rollback: why the new config was rejected",
 	},
 	hookPostReload: {
 		when:    "after the instance was swapped in the live process — the core never went away, only its facts changed",
-		reasons: "apply | sighup | rollback (the new config did not come up, last-good is up again)",
+		reasons: "apply | sighup | rollback (the new config did not come up, last-good is up again; or POST /admin/rollback)",
 		failure: "a non-zero exit is logged and marked in /admin/status; the core keeps running",
 		current: "actual interface names of the new instance",
 		prev:    "actual interface names of the old instance, taken before it was closed",
-		errVar:  "set on rollback: why the new config was rejected",
+		errVar:  "set on rollback: why the new config was rejected; empty for POST /admin/rollback",
 	},
 	hookPostStop: {
 		when:    "after the core is gone",
@@ -616,7 +629,27 @@ var hookStubSpecs = map[hookEvent]hookStubSpec{
 // empty exec returns ENOEXEC, indistinguishable from a broken hook — and it
 // documents the variables of ITS event where the admin will write the script.
 func hookStub(event hookEvent) []byte {
+	return renderHookStub(event, hookStubSpecs[event])
+}
+
+// hookStubBefore20261222 is the stub the versions before 2026-12-22 wrote.
+// The files on disk are not rewritten, so it still counts as not configured.
+// A later change of the stub's text adds its predecessor the same way.
+func hookStubBefore20261222(event hookEvent) []byte {
 	spec := hookStubSpecs[event]
+	switch event {
+	case hookPreStart:
+		spec.reasons = "boot | start"
+	case hookPostStart:
+		spec.reasons, spec.errVar = "boot | start", ""
+	case hookPostReload:
+		spec.reasons = "apply | sighup | rollback (the new config did not come up, last-good is up again)"
+		spec.errVar = "set on rollback: why the new config was rejected"
+	}
+	return renderHookStub(event, spec)
+}
+
+func renderHookStub(event hookEvent, spec hookStubSpec) []byte {
 	var b strings.Builder
 	b.WriteString("#!/bin/sh\n")
 	b.WriteString("# lxd hook \"" + string(event) + "\": runs " + spec.when + ".\n")

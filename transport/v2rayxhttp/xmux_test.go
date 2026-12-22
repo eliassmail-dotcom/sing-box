@@ -73,13 +73,18 @@ func poolOf(t *testing.T, config xmuxConfig) (*xmuxManager, func() []*fakeXmuxCo
 	}
 }
 
+// get is acquire for the tests that do not care whether the connection is new.
+func (m *xmuxManager) get() (*xmuxClient, time.Duration) {
+	client, _, wait := m.acquire()
+	return client, wait
+}
+
 // TestXmuxReusesConnection is the baseline: with concurrency to spare, a second
 // stream must land on the connection the first one already opened. Without this
 // the whole feature is a no-op.
 func TestXmuxReusesConnection(t *testing.T) {
 	manager, conns := poolOf(t, xmuxConfig{maxConcurrency: intRange{4, 4}})
 	first, _ := manager.get()
-	first.addOpenUsage(1)
 	second, _ := manager.get()
 	if first != second {
 		t.Fatal("second stream opened a new connection while the first had concurrency to spare")
@@ -94,7 +99,6 @@ func TestXmuxReusesConnection(t *testing.T) {
 func TestXmuxConcurrencyLimit(t *testing.T) {
 	manager, conns := poolOf(t, xmuxConfig{maxConcurrency: intRange{1, 1}})
 	first, _ := manager.get()
-	first.addOpenUsage(1)
 	second, _ := manager.get()
 	if first == second {
 		t.Fatal("a second stream joined a connection already at max_concurrency=1")
@@ -174,7 +178,6 @@ func TestXmuxEviction(t *testing.T) {
 func TestXmuxDeferredClose(t *testing.T) {
 	manager, conns := poolOf(t, xmuxConfig{maxConcurrency: intRange{4, 4}})
 	client, _ := manager.get()
-	client.addOpenUsage(1)
 
 	client.close()
 	if got := conns()[0].closes(); got != 0 {
@@ -193,7 +196,6 @@ func TestXmuxDeferredClose(t *testing.T) {
 func TestXmuxReleaseIsIdempotent(t *testing.T) {
 	manager, conns := poolOf(t, xmuxConfig{maxConcurrency: intRange{4, 4}})
 	client, _ := manager.get()
-	client.addOpenUsage(1)
 	release := newXmuxRelease(client)
 
 	release.release()
@@ -222,7 +224,6 @@ func TestXmuxReleaseNilIsSafe(t *testing.T) {
 func TestXmuxManagerCloseKeepsLiveStreams(t *testing.T) {
 	manager, conns := poolOf(t, xmuxConfig{maxConcurrency: intRange{4, 4}})
 	client, _ := manager.get()
-	client.addOpenUsage(1)
 
 	manager.Close()
 	if got := conns()[0].closes(); got != 0 {

@@ -102,3 +102,68 @@ before `Finish`, bounded by 2 s for a client that stopped reading.
 **Checked.** `TestStartConnectionTest_ProxyHeaderWithSlowStream_LX`: a stream
 whose `Send` takes 30 ms keeps the emitter behind. Without the `Flush` call
 it fails with the message above on every run, with it it passes.
+
+## The target's certificate is verified as by the core (2026-12-22)
+
+**Before.** The HTTP client of the test used the system roots (on Android a
+default store made per call) and the system clock. A target with a root
+from the `certificate` section, or any https target on a router with a
+wrong clock and `ntp` configured, ended with a `FAILED` `target_tls` as the
+root cause, although the traffic went through. The same defect was fixed in
+`GetURLViaOutbound` on 2026-12-21
+([#96](https://github.com/Leadaxe/sing-box-lx/issues/96)), in a copy of the
+same code.
+
+**Now.** One constructor, `newProbeTransport`, serves both and takes the
+roots and the clock from the core context.
+
+**Checked.** `TestLxURLTestOutboundCertificate`, `TestLxProbeClock`: fail on
+the previous code.
+
+## A client that stops reading no longer keeps a test slot (2026-12-22)
+
+**Before.** `Send` of a gRPC stream blocks once the client stops reading
+and the flow-control window is full, and it unblocks only when the stream
+ends. The handler waited for the stage emitter with no limit, so a stuck
+client held one of the 4 slots until the core restarted; four of them made
+every later test `busy`.
+
+**Now.** The test runs beside the handler (`runGuardedStream`). When one
+`Send` stays blocked for 30 s, the handler returns, gRPC ends the stream,
+the test unwinds and frees its slot. A slow client that keeps reading is
+not cut. In the same change the emitter no longer reads the target of the
+test while the handler writes it (a data race without an effect on the
+result).
+
+**Checked.** `TestStalledClientFreesTheSlot_LX` for both tests: fails on
+the previous code. The data race is fixed from reading the code: the race
+detector did not catch it.
+
+**The same day: the network quality test through the router.** It holds two
+slots, its own and a common one, and sent its progress on the bare stream:
+`Send` blocked at the first message, before the time limit of the test
+started. It now runs on the same guarded stream. The guard also lets one
+`Send` through at a time: the parallel mode of the test reported both
+directions at once, which gRPC does not allow. Checked by the `network
+quality` case of the same test.
+
+## The `route` stage names the rule of a refusal and its place (2026-12-22)
+
+**Before.** The router returns a `reject` before the route decision is
+traced, so the stage said only `FAILED` "rejected": which rule refused was
+not shown. For the same reason the `quic_rejected` finding of a `udp` test
+could never appear. On a successful route `rule` was the description
+without `route[i]`, and the non-final actions were not written at all.
+
+**Now.** The router reports every match of a test connection to the trace
+at the point where the match counters of
+[SPEC 167](../167-RULE_MATCH_COUNTERS/SPEC.md) skip it, so
+`route/route.go` did not change. `rule` is `route[i]` with the description
+on both outcomes, `applied` lists the non-final actions. The index equals
+`Rule.Index` of `GetRules`. `ip_rules_not_evaluated` takes the place of the
+rule from the stage instead of guessing it by the description, which was
+wrong with two rules alike.
+
+**Checked.** `TestStartConnectionTest_RouteRule_LX`,
+`TestStartConnectionTest_ViaRouter_Reject_LX`,
+`TestStartSTUNTest_RejectRule_LX`: fail on the previous code.

@@ -8,6 +8,10 @@ import (
 	N "github.com/sagernet/sing/common/network"
 )
 
+func storeDelay(g *URLTestGroup, tag string, delay uint16, age time.Duration) {
+	g.history.StoreURLTestHistory(tag, &adapter.URLTestHistory{Time: time.Now().Add(-age), Delay: delay})
+}
+
 func TestB105UrgentProbeUsesFreshEvidence(t *testing.T) {
 	a, b, c := &penaltyDialNode{tag: "a"}, &penaltyDialNode{tag: "b"}, &penaltyDialNode{tag: "c"}
 	g := newPenaltyTestGroup(t, []*penaltyDialNode{a, b, c}, map[string]uint16{"a": 10, "b": 20})

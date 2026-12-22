@@ -17,15 +17,12 @@ import (
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
-	"github.com/sagernet/sing-box/common/certificate"
 	"github.com/sagernet/sing-box/common/lxtrace"
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/dns/transport/fakeip"
-	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	R "github.com/sagernet/sing-box/route/rule"
 	E "github.com/sagernet/sing/common/exceptions"
-	"github.com/sagernet/sing/common/logger"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 	"github.com/sagernet/sing/service"
@@ -66,8 +63,10 @@ func (s *StartedService) StartConnectionTest(request *ConnectionTestRequest, ser
 	default:
 		return sendConnectionTestResult(server, &ConnectionTestResult{Error: errConnectionTestBusy.Error()})
 	}
-	defer func() { <-connectionTestSlots }()
-	return test.run(server)
+	return runGuardedStream(server, func(server *guardedStream[ConnectionTestProgress]) error {
+		defer func() { <-connectionTestSlots }()
+		return test.run(server)
+	})
 }
 
 func sendConnectionTestResult(server grpc.ServerStreamingServer[ConnectionTestProgress], result *ConnectionTestResult) error {
@@ -428,12 +427,13 @@ func (t *connectionTest) recordRouteError(ctx context.Context, destination M.Soc
 }
 
 // beginRefusedRoute opens the `route` stage of a connection the router refused
-// before lxtrace.Routed ran; the caller adds its own attributes and ends it
-// with the refusal. Shared by the connection test and the routed STUN test
+// before lxtrace.Routed ran and names the rule that refused it; the caller adds
+// its own attributes and ends it with the refusal. Shared by the connection test and the routed STUN test
 // (SPEC 139 §3.5).
 func beginRefusedRoute(ctx context.Context, destination M.Socksaddr, metadata adapter.InboundContext) *lxtrace.Stage {
 	_, stage := lxtrace.Begin(ctx, stageRoute, destination.String())
 	stage.Attr("network", metadata.Network)
+	lxtrace.From(ctx).AttrRefusedRule(stage)
 	if metadata.Inbound != "" {
 		stage.Attr("inbound", metadata.Inbound)
 	}
@@ -453,7 +453,7 @@ func (t *connectionTest) waitRouteClosed(wait time.Duration) {
 }
 
 // runHTTP is the test's HTTP client (as GetURLViaOutbound, 058): a per-call
-// transport with DisableKeepAlives, the certificate store on Android and a
+// transport with the roots and the clock of the core (newProbeTransport) and a
 // body clamp, plus httptrace for the target_tls / first_byte / http stages
 // (DEPTH_HTTP only; at DEPTH_ROUTE the client is just the payload).
 func (t *connectionTest) runHTTP(ctx context.Context, result *ConnectionTestResult, dial func(context.Context) (net.Conn, error)) {
@@ -473,31 +473,14 @@ func (t *connectionTest) runHTTP(ctx context.Context, result *ConnectionTestResu
 		httpRequest = httpRequest.WithContext(httptrace.WithClientTrace(httpRequest.Context(), t.clientTrace(ctx)))
 	}
 
-	transport := &http.Transport{
-		ForceAttemptHTTP2:   true,
-		TLSHandshakeTimeout: C.TCPTimeout,
-		DisableKeepAlives:   true,
-		DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
-			return dial(dialCtx)
-		},
+	transport, releaseTransport, err := newProbeTransport(t.instance.ctx, func(dialCtx context.Context, _, _ string) (net.Conn, error) {
+		return dial(dialCtx)
+	})
+	defer releaseTransport()
+	if err != nil {
+		t.finishHTTPFailure(ctx, err)
+		return
 	}
-	if C.IsAndroid {
-		// The system x509 pool is empty inside a mobile process (058).
-		store, err := certificate.NewStore(t.instance.ctx, logger.NOP(), option.CertificateOptions{})
-		if err != nil {
-			t.finishHTTPFailure(ctx, E.Cause(err, "initialize certificate store"))
-			return
-		}
-		storeScope := adapter.NewScope(t.instance.ctx, log.NewNOPFactory().Logger())
-		defer storeScope.Close()
-		err = store.Start(adapter.StartStateInitialize, storeScope)
-		if err != nil {
-			t.finishHTTPFailure(ctx, E.Cause(err, "initialize certificate store"))
-			return
-		}
-		transport.TLSClientConfig = &tls.Config{RootCAs: store.Pool()}
-	}
-	defer transport.CloseIdleConnections()
 
 	client := &http.Client{
 		Transport: transport,
@@ -757,9 +740,11 @@ func (t *connectionTest) observe(snapshot lxtrace.StageSnapshot) lxtrace.StageSn
 			// The header target is the hop's own destination (SPEC 139 §4):
 			// the test's target for the first hop, the address handed to the
 			// detour for a detour.
-			target, firstHop := t.target, true
-			if snapshot.Kind == stageDetour {
-				target, firstHop = snapshotAttr(snapshot, "destination"), false
+			// t.target is set before the first hop is dialed, but after the app's DNS
+			// queries, whose detour stages may be handled here at that moment.
+			target, firstHop := snapshotAttr(snapshot, "destination"), snapshot.Kind == stageDial
+			if firstHop {
+				target = t.target
 			}
 			if extra := t.synthesizeAfterDial(t.ctx, snapshot, target, firstHop); len(extra) > 0 {
 				snapshot.Attrs = append(append([]lxtrace.Attr(nil), snapshot.Attrs...), extra...)
@@ -812,16 +797,9 @@ func (t *connectionTest) findingState(summary lxtrace.Summary, result *Connectio
 	if owner := t.metadata.ProcessInfo; owner != nil && owner.UserId > 0 {
 		state.UID = owner.UserId
 	}
-	var options *option.Options
-	if t.instance.runningConfig != "" {
-		// The rule options and the TUN options come from the config snapshot,
-		// as GetRunningConfig returns it (SPEC 037): the live objects keep them
-		// private.
-		parsed, err := parseConfig(t.instance.ctx, t.instance.runningConfig)
-		if err == nil {
-			options = &parsed
-		}
-	}
+	// The rule options and the TUN options come from the config snapshot, as
+	// GetRunningConfig returns it (SPEC 037): the live objects keep them private.
+	options := t.instance.conntestOptionsLx()
 	if options != nil {
 		state.TUN = connectionTestTUNs(options, t.metadata.Inbound)
 	}
@@ -866,8 +844,7 @@ func connectionTestTUNs(options *option.Options, sourceInbound string) []lxtrace
 }
 
 // connectionTestRouteRules lists the route rules as the route stage names them
-// (description, action) with the conditions of each that need the destination
-// address. The router builds one rule per configured rule, in order, so the
+// with the conditions of each that need the destination address. The router builds one rule per configured rule, in order, so the
 // options line up by index; on a mismatch the conditions are left out.
 func connectionTestRouteRules(router adapter.Router, options *option.Options) []lxtrace.RouteRule {
 	rules := router.Rules()
@@ -878,9 +855,6 @@ func connectionTestRouteRules(router adapter.Router, options *option.Options) []
 	routeRules := make([]lxtrace.RouteRule, 0, len(rules))
 	for i, rule := range rules {
 		routeRule := lxtrace.RouteRule{Description: rule.String()}
-		if action := rule.Action(); action != nil {
-			routeRule.Action = action.String()
-		}
 		if configured != nil {
 			routeRule.AddressConditions = ruleAddressConditions(router, configured[i], nil)
 		}

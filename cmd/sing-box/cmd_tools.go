@@ -25,7 +25,7 @@ func init() {
 }
 
 func createPreStartedClient() (*box.Box, error) {
-	options, err := readConfigAndMerge()
+	options, err := readConfigAndMerge(globalCtx)
 	if err != nil {
 		if !(errors.Is(err, os.ErrNotExist) && len(configDirectories) == 0 && len(configPaths) == 1) || configPaths[0] != "config.json" {
 			return nil, err
@@ -38,6 +38,11 @@ func createPreStartedClient() (*box.Box, error) {
 	err = instance.PreStart()
 	if err != nil {
 		return nil, E.Cause(err, "start service")
+	}
+	// lx: SPEC 198 — a tunnel endpoint of -o is up only after post-start
+	err = instance.StartToolsEndpoint(commandToolsFlagOutbound)
+	if err != nil {
+		return nil, E.Cause(err, "start endpoint")
 	}
 	return instance, nil
 }

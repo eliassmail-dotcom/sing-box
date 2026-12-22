@@ -172,11 +172,13 @@ func (s *URLTest) PerformUpdateCheck() {
 
 func (s *URLTest) InterfaceUpdated(ctx context.Context) {
 	s.rrNetworkChanged() // lx: SPEC 138 — a network change freezes the self-heal, run or not
+	signals := s.networkSignals.Add(1)
 	group := s.group
 	if group == nil {
 		return
 	}
-	group.penaltyResetAllYC() // SPEC168 N3: do not carry a previous network's penalties
+	group.penaltyResetAllYC()       // SPEC168 N3: do not carry a previous network's penalties
+	group.runs.noteSignals(signals) // N1: the runs started before this signal answer no request
 	if group.pause.IsDevicePaused() || group.pause.IsNetworkPaused() {
 		return
 	}
@@ -415,7 +417,7 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
 			continue
 		}
 		delay := g.history.LatencyScoreYC(RealTag(detour, network), history, g.jitterWeight)
-		if g.fasterEnough(minDelay, delay) {
+		if minOutbound == nil || g.fasterEnough(minDelay, delay) {
 			minDelay = delay
 			minOutbound = detour
 		}

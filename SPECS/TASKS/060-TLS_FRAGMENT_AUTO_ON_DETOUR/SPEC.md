@@ -1,13 +1,13 @@
-# SPEC 060 — `lx.sniff_guard`: protecting TLS and QUIC from destination substitution by SNI
+# SPEC: 060 — TLS_FRAGMENT_AUTO_ON_DETOUR
 
 > 🌐 Русская версия: **[SPEC.ru.md](SPEC.ru.md)**.
 
-**Feature:** [019-SNIFF_GUARD](../../FEATURES/019-SNIFF_GUARD/FEATURE.md)
+**Features:** [019-SNIFF_GUARD](../../FEATURES/019-SNIFF_GUARD/FEATURE.md) · [HOTFIXES](../../FEATURES/004-HOTFIXES/FEATURE.md)
 
 | Field | Value |
 |------|----------|
-| Type | F (feature) — replacement of two earlier mechanisms by one config block that learns from connection outcomes |
-| Status | C (complete) — accepted by the owner 2026-11-14. The code is in `lx` since 2026-11-13 and will ship in `v1.14.4-lx.34`: the build under `LX_TAGS` and without tags is clean, tests of the affected packages are green, the loopback stands of §6 and the AmneziaWG stand have passed ([TEST_PLAN.md](TEST_PLAN.md)), remarks of the acceptance check are fixed ([IMPLEMENTATION_REPORT.md](IMPLEMENTATION_REPORT.md) §6). Not checked on a live network: masque/WARP through a sniffing relay, a real router with a transparent proxy. The earlier mechanisms are in [HISTORY.md](HISTORY.md) |
+| Type | F (feature) — `lx.sniff_guard`: protecting TLS and QUIC from destination substitution by SNI; one config block that learns from connection outcomes instead of two earlier mechanisms |
+| Status | C (complete) — accepted by the owner 2026-11-14. The code is in `lx` since 2026-11-13, released in `v1.14.4-lx.34`: the build under `LX_TAGS` and without tags is clean, tests of the affected packages are green, the loopback stands of §6 and the AmneziaWG stand have passed ([TEST_PLAN.md](TEST_PLAN.md)), remarks of the acceptance check are fixed ([IMPLEMENTATION_REPORT.md](IMPLEMENTATION_REPORT.md) §6). Not checked on a live network: masque/WARP through a sniffing relay, a router with a transparent proxy. The earlier mechanisms are in [HISTORY.md](HISTORY.md) |
 | Zone | the shared TLS layer, the datagram layer of QUIC clients, the outbound wrapper at registration, the root `lx` block |
 | Build tag | — |
 | Source | [LxBox#215](https://github.com/Leadaxe/LxBox/issues/215) (the default under `detour` gets in the way on a network where the detour leads to `direct`); discussion with the owner 2026-11-12/13; cross-check with the Xray-core code `c456141` |
@@ -15,16 +15,26 @@
 What the feature does, its promises and the full set of keys are in [FEATURE 019](../../FEATURES/019-SNIFF_GUARD/FEATURE.md).
 Here: how it is built in code, what is removed and how it is verified.
 
+## Contents
+
+- [1. What is removed](#1-what-is-removed)
+- [2. Config](#2-config)
+- [3. Path label](#3-path-label)
+- [4. Decision and retry](#4-decision-and-retry)
+- [5. `sni_mismatch`](#5-sni_mismatch)
+- [6. Verification (DoD)](#6-verification-dod)
+- [7. Open items](#7-open-items)
+
 ## 1. What is removed
 
-| Now | After |
+| Before | After |
 |---|---|
 | ClientHello split by default when the node has a `detour` in the config: the `DialedThroughDetour` flag is carried as a field through `ClientOptions` in eight protocols, the decision is in `applyDetourFragmentDefault` | No default (P1). The field and the function are deleted; the protection decision comes from the path label through the dial context |
 | `lx.quic_sniff_decoy` `{mode, outbound_type, detour_type, send}` and the `clean → armed → decoy` memory per "consumer + relay type" pair | The key is a load error. The memory is a shared label per relay tag and protocol (§3) |
 | `send: retry` / `always` | Gone: "always" = start state `suspect`, "after a failure" = start state `clean` |
 | A conn with an unknown carrier was treated as "not suitable" | Kept: the path is unknown — no protection and no label (§3) |
 
-**Transition.** There is no backward compatibility, and there are two losses of different kinds:
+**Transition.** There is no backward compatibility. The earlier mechanisms go away differently:
 
 - `lx.quic_sniff_decoy` in a config is a load error, visible at once;
 - the default under `detour` disappears silently: a config without the block loads, but TLS nodes
@@ -40,8 +50,7 @@ What stays: the node-level `record_fragment` as `*bool` ([156](../156-RECORD_FRA
 the record of the dial carrier (type and tag of the nearest non-group outbound) and the check
 "a core socket under conn" — the path detection rests on them; the QUIC seams of masque,
 hysteria2/tuic, trusttunnel, XHTTP and AmneziaWG — only the source of the decision changes; the
-30 s window by which the hysteria2/tuic seam judges the handshake outcome inside `sing-quic` —
-it now reports to the label store.
+30 s window by which the hysteria2/tuic seam judges the handshake outcome inside `sing-quic` — it reports to the label store.
 
 ## 2. Config
 
@@ -77,8 +86,7 @@ implementation:
   - the carrier tag — from the carrier record;
   - a non-core socket and no record — the path is unknown: no protection, no label, no retries.
     The decoy policy behaved the same way; silently treating such a conn as direct is not
-    allowed — the start policy `direct` would apply to a connection that goes through who knows
-    what.
+    allowed — the start policy `direct` would apply to a connection with an unknown path.
 - **States:** `never` (no label is kept, no retries, the hook does not intervene), `clean`,
   `suspect`; the start state comes from the section map, then from the shared one.
 - **Store:** one per box, key → state and time of the last probe for descent; next to it, for
@@ -94,8 +102,7 @@ implementation:
   A success without protection sets the flag "node × path key → without protection"; the label
   does not change. Symmetrically: for a node with the flag, a failure without protection yields
   an attempt with protection (the same per-node window, one for both directions), and a success
-  with it clears the flag — the node follows the label again. Without the reverse pair the refusal
-  would stick after a random failure, also for a node that the sniffer harms with a matching SNI
+  with it clears the flag — the node follows the label again. Without the reverse pair the refusal would stay forever after a random failure, also for a node that the sniffer harms with a matching SNI
   (the relay's DNS returns a different address for the name). The rules are the same as for the
   label: the handshake mark is mandatory, a pending pair lives 10 minutes. The flag is stored next
   to the pending pairs, lives with the box, is not written to the cache, and is cleared by a key
@@ -108,7 +115,9 @@ implementation:
   are left out.
 - **Transition** only by a pair on one node: a failure with decision X, then a success with
   decision ¬X → label = `suspect` if ¬X = "with protection", otherwise `clean`. The node's pending
-  pair is reset by any other outcome of an attempt with a handshake.
+  pair is reset by any other outcome of an attempt with a handshake on the pair's protocol; an
+  outcome on the other protocol leaves it (masque `auto`: the h2 leg on `tls` after a silent h3
+  on `quic`).
 - **Pending pair:** lifetime 10 minutes; one dial takes it (once taken, the node has no pair until
   its outcome), parallel dials of the same node follow the label and do not touch the pair; the
   outcome of a dial started before the pair appeared does not close it.
@@ -177,9 +186,10 @@ implementation:
   | Protocol | Handshake | Retry | Outcome |
   |---|---|---|---|
   | vless, trojan, vmess, shadowtls, http with TLS — without mux | in every dial | in the same dial | dial error |
-  | the same with mux, anytls, XHTTP h2, trusttunnel h2 | when the session comes up; other dials — on a ready one | in the dial that brings the session up | error of the whole wrapper dial, including a target error in the first stream of a new session (§7) |
+  | the same with mux, anytls, trusttunnel h2 | when the session comes up; other dials — on a ready one | in the dial that brings the session up | error of the whole wrapper dial, including a target error in the first stream of a new session (§7) |
   | masque h3, masque h2 | own seams `connectH3Once` / `connectH2Once`, not through `DialContext` | in the seam: its own `Node.Dial` around one leg attempt; h3 — before the fallback to h2 in `auto` | session bring-up error, without the first stream |
   | trusttunnel with QUIC, XHTTP h3 | own seams when the session comes up | in the seam, its own `Node.Dial` | QUIC handshake error |
+  | XHTTP h2 and HTTP/1.1 | when a pooled connection comes up; in `packet-up` after the node's dial has returned | in the seam (`sniffGuardTLSDialer`), its own `Node.Dial` around TCP and TLS | TCP or TLS error, without the first stream |
   | hysteria2, tuic | inside `sing-quic`, with the context of outbound construction, not of the dial; the result is not visible | no | the dialer seam takes the node by tag (`Node.Begin`) and reports: success — by a timer, when the connection has lived 30 s or survived a port hop; failure (closed earlier than 30 s) — at the next new connection. The report goes with the mark of the same attempt, with its network epoch |
   | wireguard (AmneziaWG) | the masquerade packet before the WG handshake | no | does not move the label; the decision (`Peek`) — once per socket generation, on `StdNetBind` — at every handshake (the same stream) |
 
@@ -255,10 +265,9 @@ read). The result is stored on the node and serves two purposes: the `nodes.sni_
   chosen with a margin over the URL-test interval; revisit by field logs of transitions.
 - The decoy byte through `socks` with UDP-over-TCP broke the tunnel without a sniffer (report
   2026-11-06) — the cause on the carrier is not analyzed; in LxBox configs this path is `never`.
-- trusttunnel h2, XHTTP h2 and `http` with TLS: the wrapper judges the whole dial, so a target
+- trusttunnel h2 and `http` with TLS: the wrapper judges the whole dial, so a target
   error in the first stream of a freshly brought-up session (for `http`, a refusal of CONNECT)
-  counts into the pair: on `clean` it gives a retry, on `suspect` it spends the probe window. For
-  masque h2 this is closed by its own `Node.Dial` around the session bring-up; whether to move the
+  counts into the pair: on `clean` it gives a retry, on `suspect` it spends the probe window. For masque h2 and XHTTP this is closed by its own `Node.Dial` around the session bring-up; whether to move the
   same to these two is decided after a stand.
 - The hysteria2/tuic report (`Report`) may pick up a pending pair taken by a parallel attempt of
   the same node — an edge case, not covered by a test.
@@ -273,4 +282,3 @@ read). The result is stored on the node and serves two purposes: the `nodes.sni_
 - A stuck `suspect` after a random failure with the `delay`/`fragment` method is cleared only by
   the reverse pair; whether the label needs an expiry is decided by field data.
 - The size threshold from the 2026-08-12 measurements — see HISTORY, not explained.
-- Porting to the `lx-1.15` line — separately, at its sync.

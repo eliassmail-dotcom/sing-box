@@ -7,10 +7,20 @@
 | Field | Value |
 |------|----------|
 | Type | F (feature) — the daemon does not wait forever for a core that does not close |
-| Status | I (implemented) 2026-12-11, not released — the behavior is approved by the owner on 2026-12-10, with the owner's amendments (the exit follows the watchdog report, the status field, no restart limit in the OpenWrt service templates) |
+| Status | I (implemented) 2026-12-11, released in `v1.14.8-lx.53` — the behavior is approved by the owner on 2026-12-10, with the owner's amendments (the exit follows the watchdog report, the status field, no restart limit in the OpenWrt service templates); on 2026-12-11 the restart limit was set by [183](../183-LXD_FOREIGN_DIRS/SPEC.md) §4.11, see rule 10 |
 | Branch | `lx` |
 | Build tag | `with_lxd`; package `lxd/` |
 | Source | Field case 2026-12-10: an apply on a router hung on the close of the old core ([178](../178-TAILSCALE_CLOSE_NETSTACK_QUEUE_HANG/SPEC.md)), and the tunnel did not come back until the service was restarted by hand |
+
+## Contents
+
+- [1. What the user sees and what they should see](#1-what-the-user-sees-and-what-they-should-see)
+- [2. Rules](#2-rules)
+- [3. Who restarts the daemon](#3-who-restarts-the-daemon)
+- [4. Consequences](#4-consequences)
+- [5. Out of scope](#5-out-of-scope)
+- [6. Tests](#6-tests)
+- [7. Files](#7-files)
 
 ## 1. What the user sees and what they should see
 
@@ -56,7 +66,7 @@ a close pass begins it logs what has not closed and a goroutine dump
    - *the hard limit*: T0 + 30 s. It covers a hang outside the watched
      passes and a report that is not finished in time.
 
-   A typical hang therefore ends at about T0 + 20 s plus the time to write
+   A typical hang therefore ends at T0 + 20 s plus the time to write
    the dump. A close that returns earlier disarms the deadline and nothing
    else happens.
 4. **No setting.** 30 s is a constant.
@@ -72,7 +82,9 @@ a close pass begins it logs what has not closed and a goroutine dump
    2. A record goes to the state directory: the operation, the time, the
       wait, and whether the core that did not close had failed to start
       (then also the SHA-256 of its config and the version of the daemon).
-   3. The process exits with code 1.
+   3. The process exits with code 1. A Windows service that is being stopped
+      reports `Stopped` and ends with code 0 instead
+      ([103](../103-LXD_WINDOWS_SERVICE/SPEC.md) §2.10): the stop was asked for.
 
    Steps 1 and 2 run aside, and the exit waits for them at most 1 s: the
    worst case is T0 + 31 s.
@@ -115,7 +127,11 @@ a close pass begins it logs what has not closed and a goroutine dump
     ([183](../183-LXD_FOREIGN_DIRS/SPEC.md) §4.9–§4.11; owner, 2026-12-11).
     It reaches new installs and a rerun of the installer; `lxd update` does
     not rewrite the service file, so a router installed before keeps its
-    line (`3600 5 5` for a bare `respawn`).
+    line (`3600 5 5` for a bare `respawn`). The procd templates also set
+    `procd_set_param term_timeout 50`: a stop may take the 31 s of rule 5,
+    then the `post_stop` hook with its default 15 s and the 3 s of the
+    control planes; procd's own default of 5 s would kill the daemon before
+    the line and the record of this task are written.
 11. **`interrupted_apply` is reset by a successful apply.** Before this task
     it stayed `true` until the process restarted, even after the next apply
     had succeeded.
@@ -149,7 +165,7 @@ The daemon does not restart itself; the init system does.
   returned. A usual close takes up to a couple of seconds; 20 s is already
   the threshold of the close watchdog.
 
-## 5. What it did not become
+## 5. Out of scope
 
 - No "applying" state in the status: during the wait it still says
   `started` with the old config, now for at most 30 s.
@@ -222,7 +238,8 @@ failed `Start` reports the begin and end of its own close, and a second
 `Close` of that box reports again; a removed observer is not called.
 
 `lxd/service_linux_test.go`: the printed procd recipe carries
-`procd_set_param respawn 600 5 10` (rule 10). The installer passes `sh -n`.
+`procd_set_param respawn 600 5 10` and `term_timeout 50` (rule 10);
+`TestServiceStopCoversTheDeadline` keeps the second above the sum it is made of. The installer passes `sh -n`.
 
 Checked red against a build without its part: the deadline never firing
 (the per-operation, report and hard-limit tests fail), the boot rule
@@ -265,8 +282,8 @@ with a live tailnet.
   boot go under their labels; the boot reads the record and applies rule 8.
 - `lxd/admin.go` — `core_close_timeout` in `GET /admin/status`.
 - `lxd/service_linux.go`, `scripts-lx/openwrt/lxd-openwrt-setup.sh`,
-  `docs-lx/lxd-daemon.md` and its Russian copy — `respawn 600 5 10` with a
-  one-line comment (rule 10).
+  `docs-lx/lxd-daemon.md` and its Russian copy — `respawn 600 5 10` and
+  `term_timeout 50`, each with a comment (rule 10).
 - Tests: `lxd/close_deadline_test.go`, `common/lxclosewatch/reported_test.go`,
   `box_close_observer_lx_test.go` (new);
   `lxd/service_linux_test.go`.

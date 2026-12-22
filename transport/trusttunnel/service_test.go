@@ -32,6 +32,12 @@ const (
 	testUsername = "user"
 	testPassword = "secret"
 	testHoldHost = "hold.test"
+	// testSlowHost answers after the stale budget, testAbortHost resets the
+	// stream without an answer.
+	testSlowHost  = "slow.test"
+	testAbortHost = "abort.test"
+	// testStallHost answers and then reads nothing.
+	testStallHost = "stall.test"
 )
 
 // testTLSConfig adapts a crypto/tls config to the sing TLS interfaces.
@@ -140,13 +146,29 @@ type testHandler struct {
 	tcp     []Metadata
 	udp     []Metadata
 	holding atomic.Int32
+	// udpFlows is the number of UDP flows open now.
+	udpFlows atomic.Int32
 }
 
 func (h *testHandler) NewConnection(ctx context.Context, conn *ServerConn, metadata Metadata) {
 	h.access.Lock()
 	h.tcp = append(h.tcp, metadata)
 	h.access.Unlock()
+	if metadata.Destination.Fqdn == testAbortHost {
+		panic(http.ErrAbortHandler)
+	}
 	go func() {
+		if metadata.Destination.Fqdn == testStallHost {
+			conn.Write([]byte{0})
+			<-conn.done
+			return
+		}
+		if metadata.Destination.Fqdn == testSlowHost {
+			time.Sleep(staleProbeBudget + time.Second)
+			io.Copy(conn, conn)
+			conn.Close()
+			return
+		}
 		if metadata.Destination.Fqdn == testHoldHost {
 			h.holding.Add(1)
 			defer h.holding.Add(-1)
@@ -172,7 +194,9 @@ func (h *testHandler) NewPacketConnection(ctx context.Context, conn N.PacketConn
 	h.access.Lock()
 	h.udp = append(h.udp, metadata)
 	h.access.Unlock()
+	h.udpFlows.Add(1)
 	go func() {
+		defer h.udpFlows.Add(-1)
 		defer conn.Close()
 		for {
 			buffer := buf.NewSize(MaxPayloadSize)
@@ -299,12 +323,19 @@ func echoRoundTrip(t *testing.T, conn net.Conn, size int) {
 	t.Helper()
 	payload := make([]byte, size)
 	rand.Read(payload)
-	go conn.Write(payload)
+	written := make(chan struct{})
+	go func() {
+		conn.Write(payload)
+		close(written)
+	}()
 	received := make([]byte, size)
 	_, err := io.ReadFull(conn, received)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The caller closes conn, which an HTTP/3 stream does not allow next to a
+	// Write.
+	<-written
 	if !bytes.Equal(payload, received) {
 		t.Fatal("echo mismatch")
 	}
@@ -319,6 +350,11 @@ func runEndToEnd(t *testing.T, protocol string) {
 	t.Run("ReservedAuthorities", func(t *testing.T) { testReservedAuthorities(t, protocol) })
 	t.Run("StreamLimit", func(t *testing.T) { testStreamLimit(t, protocol) })
 	t.Run("StaleSession", func(t *testing.T) { testStaleSession(t, protocol) })
+	t.Run("StaleSessionSlowDestination", func(t *testing.T) { testStaleSessionSlowDestination(t, protocol) })
+	t.Run("StreamReset", func(t *testing.T) { testStreamReset(t, protocol) })
+	t.Run("CloseWhileWriting", func(t *testing.T) { testCloseWhileWriting(t, protocol) })
+	t.Run("ResetWhileOpening", func(t *testing.T) { testResetWhileOpening(t, protocol) })
+	t.Run("UDPFlowLimit", func(t *testing.T) { testUDPFlowLimit(t, protocol) })
 	t.Run("IdleTeardown", func(t *testing.T) { testIdleTeardown(t, protocol) })
 	t.Run("HealthCheck", func(t *testing.T) { testHealthCheck(t, protocol) })
 	t.Run("Trace", func(t *testing.T) { testTrace(t, protocol) })
@@ -564,8 +600,260 @@ func testStaleSession(t *testing.T, protocol string) {
 	if newDialer.dials.Load() != 1 {
 		t.Fatal("session not rebuilt")
 	}
-	if elapsed < staleConnectBudget || elapsed > staleConnectBudget+5*time.Second {
+	if elapsed < staleProbeBudget || elapsed > staleProbeBudget+5*time.Second {
 		t.Fatalf("stale dial took %s", elapsed)
+	}
+}
+
+// A session that was silent for long but is alive keeps its streams when the
+// next CONNECT goes to a destination slower than the stale budget.
+func testStaleSessionSlowDestination(t *testing.T, protocol string) {
+	server := startTestServer(t, protocol)
+	dialer := &testDialer{}
+	client := server.newClient(t, protocol, testPassword, dialer, nil)
+	ctx := testContext(t)
+	conn, err := client.DialContext(ctx, startEchoServer(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	markSilent(client, 2*DefaultStaleWindow)
+	slowConn, err := client.DialContext(ctx, M.ParseSocksaddrHostPort(testSlowHost, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slowConn.Close()
+	echoRoundTrip(t, slowConn, 1024)
+	echoRoundTrip(t, conn, 1024)
+	if dials := dialer.dials.Load(); dials != 1 {
+		t.Fatalf("%d sessions opened, want 1", dials)
+	}
+}
+
+// A CONNECT whose stream the server resets fails alone.
+func testStreamReset(t *testing.T, protocol string) {
+	server := startTestServer(t, protocol)
+	dialer := &testDialer{}
+	client := server.newClient(t, protocol, testPassword, dialer, nil)
+	ctx := testContext(t)
+	conn, err := client.DialContext(ctx, startEchoServer(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_, err = client.DialContext(ctx, M.ParseSocksaddrHostPort(testAbortHost, 1))
+	if err == nil {
+		t.Fatal("reset stream reported as a connection")
+	}
+	echoRoundTrip(t, conn, 1024)
+	if dials := dialer.dials.Load(); dials != 1 {
+		t.Fatalf("%d sessions opened, want 1", dials)
+	}
+}
+
+// Close may come from another goroutine during a Write, as from the router: it
+// does not wait for the Write, ends it, and leaves the session alone.
+func testCloseWhileWriting(t *testing.T, protocol string) {
+	server := startTestServer(t, protocol)
+	dialer := &testDialer{}
+	client := server.newClient(t, protocol, testPassword, dialer, nil)
+	ctx := testContext(t)
+	for _, testCase := range []struct {
+		host  string
+		pause time.Duration
+	}{
+		{testStallHost, 300 * time.Millisecond}, // the Write waits for the server to read
+		{testHoldHost, 20 * time.Millisecond},   // the Write is running
+	} {
+		conn, err := client.DialContext(ctx, M.ParseSocksaddrHostPort(testCase.host, 1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		written := make(chan struct{})
+		go func() {
+			defer close(written)
+			chunk := make([]byte, 64*1024)
+			for {
+				if _, err := conn.Write(chunk); err != nil {
+					return
+				}
+			}
+		}()
+		time.Sleep(testCase.pause)
+		started := time.Now()
+		conn.Close()
+		if elapsed := time.Since(started); elapsed > time.Second {
+			t.Fatalf("%s: Close took %s", testCase.host, elapsed)
+		}
+		select {
+		case <-written:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: Write outlived Close", testCase.host)
+		}
+	}
+	conn, err := client.DialContext(ctx, startEchoServer(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	echoRoundTrip(t, conn, 1024)
+	conn.Close()
+	if dials := dialer.dials.Load(); dials != 1 {
+		t.Fatalf("%d sessions opened, want 1", dials)
+	}
+}
+
+// hangingDialer does not connect while hang is set; it returns when its context
+// ends.
+type hangingDialer struct {
+	testDialer
+	hang    atomic.Bool
+	started chan struct{}
+}
+
+func (d *hangingDialer) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
+	d.started <- struct{}{}
+	if !d.hang.Load() {
+		return d.testDialer.DialContext(ctx, network, destination)
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// Reset and Close cancel a session being opened instead of waiting for it. The
+// dial that was opening it tries once more after a reset, and a caller waiting
+// for that session keeps its own deadline.
+func testResetWhileOpening(t *testing.T, protocol string) {
+	server := startTestServer(t, protocol)
+	echo := startEchoServer(t)
+	type result struct {
+		conn net.Conn
+		err  error
+	}
+	start := func(t *testing.T) (*Client, *hangingDialer, chan result) {
+		dialer := &hangingDialer{started: make(chan struct{}, 4)}
+		dialer.hang.Store(true)
+		client := server.newClient(t, protocol, testPassword, dialer, nil)
+		ctx := testContext(t)
+		results := make(chan result, 1)
+		go func() {
+			conn, err := client.DialContext(ctx, echo)
+			results <- result{conn, err}
+		}()
+		<-dialer.started
+		return client, dialer, results
+	}
+	quickly := func(t *testing.T, action func()) {
+		t.Helper()
+		started := time.Now()
+		action()
+		if elapsed := time.Since(started); elapsed > 2*time.Second {
+			t.Fatalf("waited %s for the session being opened", elapsed)
+		}
+	}
+	wait := func(t *testing.T, results chan result) result {
+		t.Helper()
+		select {
+		case outcome := <-results:
+			return outcome
+		case <-time.After(5 * time.Second):
+			t.Fatal("the dial got no result")
+			return result{}
+		}
+	}
+	t.Run("Reset", func(t *testing.T) {
+		client, dialer, results := start(t)
+		quickly(t, func() {
+			waitCtx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			defer cancel()
+			_, err := client.DialContext(waitCtx, echo)
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("waiting dial returned %v", err)
+			}
+		})
+		dialer.hang.Store(false)
+		quickly(t, client.Reset)
+		outcome := wait(t, results)
+		if outcome.err != nil {
+			t.Fatalf("no second try after a reset: %v", outcome.err)
+		}
+		echoRoundTrip(t, outcome.conn, 1024)
+		outcome.conn.Close()
+	})
+	t.Run("ResetTwice", func(t *testing.T) {
+		client, dialer, results := start(t)
+		quickly(t, client.Reset)
+		select {
+		case <-dialer.started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("no second try after a reset")
+		}
+		quickly(t, client.Reset)
+		if err := wait(t, results).err; !errors.Is(err, errSessionInterrupted) {
+			t.Fatalf("interrupted dial returned %v", err)
+		}
+	})
+	t.Run("Close", func(t *testing.T) {
+		client, _, results := start(t)
+		quickly(t, func() { client.Close() })
+		if err := wait(t, results).err; !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("interrupted dial returned %v", err)
+		}
+	})
+}
+
+// The limit is on the client's session: its _udp2 streams share it.
+func testUDPFlowLimit(t *testing.T, protocol string) {
+	const (
+		streams = 3
+		extra   = 100
+	)
+	server := startTestServer(t, protocol)
+	client := server.newClient(t, protocol, testPassword, &testDialer{}, nil)
+	ctx := testContext(t)
+	var packetConns [streams]net.PacketConn
+	for i := range packetConns {
+		packetConn, err := client.ListenPacket(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer packetConn.Close()
+		packetConns[i] = packetConn
+	}
+	exchange := func(stream int, port uint16) {
+		t.Helper()
+		destination := M.ParseSocksaddrHostPort("192.0.2.1", port)
+		_, err := packetConns[stream].WriteTo([]byte("ping"), destination.UDPAddr())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, source, err := packetConns[stream].ReadFrom(make([]byte, 16))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if M.SocksaddrFromNet(source) != destination {
+			t.Fatalf("reply from %s, want %s", source, destination)
+		}
+	}
+	for port := uint16(1); port <= udpFlowLimit+extra; port++ {
+		exchange(int(port-1)%streams, port)
+		// Port 1 is the oldest flow but never the idlest one.
+		exchange(0, 1)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for server.handler.udpFlows.Load() > udpFlowLimit {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d flows open, want at most %d", server.handler.udpFlows.Load(), udpFlowLimit)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	opened := len(server.handler.udpMetadata())
+	if opened != udpFlowLimit+extra {
+		t.Fatalf("%d flows opened, want %d: a flow in use was evicted", opened, udpFlowLimit+extra)
+	}
+	// The idlest flow was evicted; its stream goes on and opens it again.
+	exchange(1, 2)
+	if reopened := len(server.handler.udpMetadata()); reopened != opened+1 {
+		t.Fatalf("%d flows opened, want %d", reopened, opened+1)
 	}
 }
 
@@ -725,5 +1013,66 @@ func testHealthCheckFailure(t *testing.T) {
 	}
 	if elapsed < healthCheckTimeout || elapsed > healthCheckTimeout+5*time.Second {
 		t.Fatalf("dial took %s", elapsed)
+	}
+}
+
+// scriptedSession is a live connection whose CONNECT answers are scripted.
+type scriptedSession struct {
+	answer func(ctx context.Context) error
+	closed atomic.Bool
+}
+
+func (s *scriptedSession) roundTrip(ctx context.Context, authority string, header http.Header, withBody bool) (*rawStream, error) {
+	return nil, s.answer(ctx)
+}
+
+func (s *scriptedSession) alive() bool { return !s.closed.Load() }
+
+func (s *scriptedSession) close() error {
+	s.closed.Store(true)
+	return nil
+}
+
+func newScriptedClient(t *testing.T, answer func(ctx context.Context) error) (*Client, *scriptedSession) {
+	t.Helper()
+	_, clientTLS := newTestTLS(t)
+	client, err := NewClient(ClientOptions{
+		Dialer:    &testDialer{},
+		Server:    M.ParseSocksaddr("192.0.2.1:443"),
+		TLSConfig: clientTLS,
+		Username:  testUsername,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := &scriptedSession{answer: answer}
+	client.session = newClientSession(client.ctx, conn)
+	return client, conn
+}
+
+// A check that ran out of time closes the session only when the server was
+// silent on every stream meanwhile.
+func TestHealthCheckLateAnswer(t *testing.T) {
+	for _, testCase := range []struct {
+		name string
+		data bool
+	}{{"Data", true}, {"Silence", false}} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			var client *Client
+			client, conn := newScriptedClient(t, func(ctx context.Context) error {
+				if testCase.data {
+					// Past the clock's resolution after the check was sent.
+					time.Sleep(10 * time.Millisecond)
+					client.session.markReceived()
+				}
+				<-ctx.Done()
+				return ctx.Err()
+			})
+			err := client.Check(context.Background())
+			if (err == nil) != testCase.data || conn.alive() != testCase.data {
+				t.Fatalf("check returned %v, session alive: %v", err, conn.alive())
+			}
+		})
 	}
 }

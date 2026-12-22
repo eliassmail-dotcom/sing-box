@@ -442,13 +442,11 @@ fi
 
 if [ "$NEED_DL" = 1 ]; then
     command -v wget >/dev/null || die "no wget"
-    # /releases/latest ignores pre-releases, and this repository ships releases
-    # as rc — so take the first entry of the full list (it is the newest).
-    TAG=$(wget -qO- "https://api.github.com/repos/$REPO/releases?per_page=1" 2>/dev/null \
+    # The latest stable release. The full list (/releases) would put a
+    # pre-release of the next line on the router, and `lxd update` never
+    # goes back to an older version.
+    TAG=$(wget -qO- "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
           | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)
-    # fallback: the stable release, if the list did not come through
-    [ -z "$TAG" ] && TAG=$(wget -qO- "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
-                           | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)
     if [ -z "$TAG" ]; then
         warn "could not learn the latest release (no internet or GitHub API limit)"
         TAG=$(ask "enter the release tag manually (see https://github.com/$REPO/releases)" "")
@@ -634,17 +632,21 @@ else
     fi
 fi
 
-# log_file on tmpfs: the rotated daemon log must not wear the overlay flash.
+# daemon.log.file on tmpfs: the rotated daemon log must not wear the overlay flash.
 # commands.update: the launcher's Update button runs the core's own updater (SPEC 128/129).
-cat > "$STATE_DIR/daemon.json" <<EOF
+(umask 077; cat > "$STATE_DIR/daemon.json") <<EOF
 {
-  "listen": {
-    "address": [$LISTEN_ADDR],
-    "port": $PORT
+  "api": {
+    "listen": {
+      "address": [$LISTEN_ADDR],
+      "port": $PORT
+    },
+    "tls": true,
+    "secret": "$SECRET"
   },
-  "log_file": "/tmp/lxd.log",
-  "tls": true,
-  "secret": "$SECRET",
+  "daemon": {
+    "log": { "file": "/tmp/lxd.log" }
+  },
   "commands": {
     "update": "$BIN lxd update"
   }
@@ -704,9 +706,10 @@ start_service() {
     procd_set_param respawn 600 5 10
     procd_set_param stdout 1
     procd_set_param stderr 1
-    # Stop budget: the post_stop hook ($STATE_DIR/hooks/post_stop, SPEC 135) runs
-    # synchronously under SIGTERM; procd's default 5 s would SIGKILL it mid-way.
-    procd_set_param term_timeout 30
+    # Stop budget: a stop waits for the core to close (up to 31 s, SPEC 182), then
+    # the post_stop hook ($STATE_DIR/hooks/post_stop, SPEC 135) runs; procd's
+    # default 5 s would SIGKILL both mid-way.
+    procd_set_param term_timeout 50
     procd_close_instance
 }
 EOF

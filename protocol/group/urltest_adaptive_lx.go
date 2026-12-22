@@ -22,10 +22,10 @@ func (g *URLTestGroup) probeLinks() []string {
 	return []string{g.link}
 }
 
+// fasterEnough reports whether candidate is meaningfully faster than current.
+// A zero current is a real measured delay (a local server can answer in under a
+// millisecond), not "no measurement": nothing is faster than it.
 func (g *URLTestGroup) fasterEnough(current, candidate uint16) bool {
-	if current == 0 {
-		return true
-	}
 	if candidate >= current {
 		return false
 	}

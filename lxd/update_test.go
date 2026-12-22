@@ -221,7 +221,7 @@ func newFakeUpdateHost(t *testing.T, binary []byte, version string) (*fakeUpdate
 	host := &fakeUpdateHost{t: t, urls: map[string][]byte{
 		"https://github.com/Leadaxe/sing-box-lx/releases/latest/download/SHA256SUMS":             []byte(sum + "  " + name + "\n"),
 		"https://github.com/Leadaxe/sing-box-lx/releases/download/v" + version + "/" + name:      archive,
-		"https://api.github.com/repos/Leadaxe/sing-box-lx/releases?per_page=1":                   []byte(`[{"tag_name":"v1.14.3-lx.17-rc.1"}]`),
+		"https://api.github.com/repos/Leadaxe/sing-box-lx/releases?per_page=30&page=1":           []byte(`[{"tag_name":"v1.14.3-lx.17-rc.1"}]`),
 		"https://github.com/Leadaxe/sing-box-lx/releases/download/v1.14.3-lx.17-rc.1/SHA256SUMS": []byte(sum + "  sing-box-1.14.3-lx.17-rc.1-linux-arm64.tar.gz\n"),
 	}, runFails: map[string]string{}}
 	target := filepath.Join(t.TempDir(), "sing-box")
@@ -600,5 +600,239 @@ func TestDownloadProgress(t *testing.T) {
 	// Unknown total: bytes only.
 	if got := formatProgress(1536<<10, -1); got != "1.5 MiB" {
 		t.Fatalf("unknown total = %q", got)
+	}
+}
+
+// TestUpdateDurableOrder: the new binary is on the disk before the rename
+// makes it the binary, and the rename is on the disk before the service
+// restarts and the old copy goes (SPEC 129 §2.2 step 6).
+func TestUpdateDurableOrder(t *testing.T) {
+	host, target := newFakeUpdateHost(t, []byte("new core"), "1.14.3-lx.16")
+	host.running = []bool{true, true}
+	env := host.env(target)
+	var steps []string
+	state := func() string {
+		old := "no old"
+		if _, err := os.Stat(target + ".old"); err == nil {
+			old = "old kept"
+		}
+		return readTarget(t, target) + ", " + old
+	}
+	env.syncFile = func(path string) error {
+		if path != target+".new" || readTarget(t, path) != "new core" {
+			t.Errorf("synced %s", path)
+		}
+		steps = append(steps, "file: "+state())
+		return nil
+	}
+	env.syncDir = func(dir string) {
+		if dir != filepath.Dir(target) {
+			t.Errorf("synced directory %s", dir)
+		}
+		steps = append(steps, "dir: "+state())
+	}
+	run := env.run
+	env.run = func(name string, args ...string) (string, error) {
+		if len(args) == 1 && args[0] == "restart" {
+			steps = append(steps, "restart: "+state())
+		}
+		return run(name, args...)
+	}
+	if code, err := runUpdate(env, UpdateOptions{}); code != UpdateExitOK || err != nil {
+		t.Fatalf("code %d err %v", code, err)
+	}
+	want := []string{"file: old core, no old", "dir: old core, old kept", "dir: new core, old kept", "restart: new core, old kept"}
+	if strings.Join(steps, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("steps:\n%s\nwant:\n%s", strings.Join(steps, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// TestUpdateDiskFailureChangesNothing: a new binary that did not reach the
+// disk does not replace the old one.
+func TestUpdateDiskFailureChangesNothing(t *testing.T) {
+	host, target := newFakeUpdateHost(t, []byte("new core"), "1.14.3-lx.16")
+	env := host.env(target)
+	env.syncFile = func(string) error { return E.New("I/O error") }
+	code, err := runUpdate(env, UpdateOptions{})
+	if code != UpdateExitFailed || err == nil || readTarget(t, target) != "old core" {
+		t.Fatalf("code %d err %v", code, err)
+	}
+	if _, err := os.Stat(target + ".new"); !os.IsNotExist(err) {
+		t.Fatal("leftover .new")
+	}
+}
+
+// TestCreateBinaryNotExecutable: the file cannot be run before the sum
+// matched, and a file changed after it was written is refused.
+func TestCreateBinaryNotExecutable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sing-box.new")
+	sum, err := createBinary(path, strings.NewReader("new core"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info, _ := os.Stat(path); runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v before the check", info.Mode())
+	}
+	if err = os.WriteFile(path, []byte("evil core"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err = makeExecutable(path, sum); err == nil {
+		t.Fatal("a changed file must be refused")
+	}
+}
+
+// TestUpdateStateDir: the flag, then the daemon's LXD_STATE_DIR, before the
+// installed service's default (SPEC 129 §2.1).
+func TestUpdateStateDir(t *testing.T) {
+	t.Setenv("LXD_STATE_DIR", "/mnt/usb/lxd")
+	if got := UpdateStateDir("lxd-state", false); got != "/mnt/usb/lxd" {
+		t.Fatalf("started by the daemon: %q", got)
+	}
+	if got := UpdateStateDir("/other", true); got != "/other" {
+		t.Fatalf("--state-dir: %q", got)
+	}
+}
+
+// TestUpdateWithoutStateRefuses: an update whose core cannot be checked
+// changes nothing; --no-restart is the way past, a dry run only says so.
+func TestUpdateWithoutStateRefuses(t *testing.T) {
+	stateDir := t.TempDir()
+	missing := filepath.Join(stateDir, "missing")
+	for _, dir := range []string{"", missing} {
+		if err := checkUpdateStateDir(dir); err == nil || !strings.Contains(err.Error(), "--state-dir") {
+			t.Fatalf("%q: %v", dir, err)
+		}
+	}
+	if probe, _ := coreProbe(missing); probe != nil || fileExists(missing) {
+		t.Fatal("the probe must not create the state directory")
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, daemonConfigFile), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkUpdateStateDir(stateDir); err == nil {
+		t.Fatal("a broken daemon.json must be refused")
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, daemonConfigFile), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkUpdateStateDir(stateDir); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		options UpdateOptions
+		code    int
+		binary  string
+	}{
+		{UpdateOptions{}, UpdateExitFailed, "old core"},
+		{UpdateOptions{LowSpace: true}, UpdateExitFailed, "old core"},
+		{UpdateOptions{DryRun: true}, UpdateExitOK, "old core"},
+		{UpdateOptions{NoRestart: true}, UpdateExitOK, "new core"},
+	} {
+		host, target := newFakeUpdateHost(t, []byte("new core"), "1.14.3-lx.16")
+		env := host.env(target)
+		env.stateErr = checkUpdateStateDir("")
+		code, err := runUpdate(env, test.options)
+		if code != test.code || readTarget(t, target) != test.binary {
+			t.Fatalf("%+v: code %d err %v, binary %s", test.options, code, err, readTarget(t, target))
+		}
+		if test.options.DryRun && !strings.Contains(host.out.String(), "the update would refuse") {
+			t.Fatal(host.out.String())
+		}
+	}
+}
+
+// TestUpdateServiceWithoutDaemonConfig: a daemon started with flags alone has
+// no daemon.json and listens on its defaults; the update takes the same, checks
+// the core there and rolls back when it did not start.
+func TestUpdateServiceWithoutDaemonConfig(t *testing.T) {
+	stateDir := t.TempDir()
+	if err := checkUpdateStateDir(stateDir); err != nil {
+		t.Fatal(err)
+	}
+	client, skip := probeClient(stateDir)
+	if client == nil || client.base != "http://"+DefaultListen || client.secret != "" {
+		t.Fatalf("probe %+v, skip %q", client, skip)
+	}
+	// daemon.json without a listen address: the default one too.
+	if err := os.WriteFile(filepath.Join(stateDir, daemonConfigFile), []byte(`{"api": {"secret": "s"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if client, skip = probeClient(stateDir); client == nil || client.base != "http://"+DefaultListen || client.secret != "s" {
+		t.Fatalf("probe %+v, skip %q", client, skip)
+	}
+	if err := os.Remove(filepath.Join(stateDir, daemonConfigFile)); err != nil {
+		t.Fatal(err)
+	}
+	for status, want := range map[string]struct {
+		code   int
+		binary string
+	}{"started": {UpdateExitOK, "new core"}, "fatal": {UpdateExitRolledBack, "old core"}} {
+		host, target := newFakeUpdateHost(t, []byte("new core"), "1.14.3-lx.16")
+		host.running = []bool{true, true}
+		env := host.env(target)
+		env.stateErr = checkUpdateStateDir(stateDir)
+		env.coreStatus = func() (CoreStatus, error) { return CoreStatus{Status: status, LastError: "no tun"}, nil }
+		if code, err := runUpdate(env, UpdateOptions{StateDir: stateDir}); code != want.code || readTarget(t, target) != want.binary {
+			t.Fatalf("%s: code %d err %v\n%s", status, code, err, host.out.String())
+		}
+	}
+}
+
+// TestUpdateLines: the latest stable release is taken whatever its line; with
+// --prerelease the newest of it and the releases of the running version's own
+// line, never an rc of another one (SPEC 129 §2.2 step 2).
+func TestUpdateLines(t *testing.T) {
+	const list = `[
+		{"tag_name":"v1.15.0-lx.1-rc.9","prerelease":true},
+		{"tag_name":"not-a-version","prerelease":false},
+		{"tag_name":"v1.14.3-lx.16-rc.2","prerelease":true},
+		{"tag_name":"v1.14.3-lx.17-rc.1","prerelease":true},
+		{"tag_name":"v1.14.3-lx.16","prerelease":false},
+		{"tag_name":"v1.14.3-lx.15","prerelease":false}]`
+	for _, test := range []struct {
+		name, installed, latest string
+		prerelease              bool
+		code                    int
+		binary, output          string
+	}{
+		{"stable of the line", "1.14.3-lx.15", "1.14.3-lx.16", false, UpdateExitOK, "1.14.3-lx.16", ""},
+		{"stable of the next line", "1.14.3-lx.16", "1.15.0-lx.1", false, UpdateExitOK, "1.15.0-lx.1", ""},
+		{"rc of the line, not the newer rc of the next", "1.14.3-lx.15", "1.14.3-lx.16", true, UpdateExitOK, "1.14.3-lx.17-rc.1", ""},
+		{"only the next line has a newer rc", "1.14.3-lx.17-rc.1", "1.14.3-lx.16", true, UpdateExitOK, "old core", "already up to date"},
+		{"stable of the next line is newer than the rc", "1.14.3-lx.15", "1.15.0-lx.1", true, UpdateExitOK, "1.15.0-lx.1", ""},
+		{"rc line", "1.15.0-lx.1-rc.8", "1.14.3-lx.16", true, UpdateExitOK, "1.15.0-lx.1-rc.9", ""},
+		{"rc line without --prerelease", "1.15.0-lx.1-rc.8", "1.14.3-lx.16", false, UpdateExitFailed, "old core", "is newer than 1.14.3-lx.16 (pre-release builds: --prerelease)"},
+		{"not a release build", "unknown", "1.14.3-lx.16", true, UpdateExitOK, "1.14.3-lx.16", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			host, target := newFakeUpdateHost(t, []byte("x"), "1.14.3-lx.16")
+			host.running = []bool{true, true}
+			for _, version := range []string{"1.15.0-lx.1", "1.15.0-lx.1-rc.9", "1.14.3-lx.17-rc.1", "1.14.3-lx.16"} {
+				archive, sum := makeArchive(t, []byte(version), false)
+				name := "sing-box-" + version + "-linux-arm64.tar.gz"
+				base := "https://github.com/Leadaxe/sing-box-lx/releases/download/v" + version + "/"
+				host.urls[base+"SHA256SUMS"], host.urls[base+name] = []byte(sum+"  "+name+"\n"), archive
+				if version == test.latest {
+					host.urls["https://github.com/Leadaxe/sing-box-lx/releases/latest/download/SHA256SUMS"] = host.urls[base+"SHA256SUMS"]
+				}
+			}
+			env := host.env(target)
+			env.version = test.installed
+			fetch := env.fetch
+			env.fetch = func(url string) (io.ReadCloser, int64, error) {
+				if strings.HasPrefix(url, "https://api.github.com/repos/Leadaxe/sing-box-lx/releases?") {
+					return io.NopCloser(strings.NewReader(list)), -1, nil
+				}
+				return fetch(url)
+			}
+			code, err := runUpdate(env, UpdateOptions{Prerelease: test.prerelease})
+			output := host.out.String()
+			if err != nil {
+				output += err.Error()
+			}
+			if code != test.code || readTarget(t, target) != test.binary || !strings.Contains(output, test.output) {
+				t.Fatalf("code %d, binary %q\n%s", code, readTarget(t, target), output)
+			}
+		})
 	}
 }

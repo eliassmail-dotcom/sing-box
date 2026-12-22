@@ -434,13 +434,11 @@ fi
 
 if [ "$NEED_DL" = 1 ]; then
     command -v wget >/dev/null || die "нет wget"
-    # /releases/latest игнорирует pre-release, а в этом репозитории релизы
-    # выходят именно как rc — поэтому берём первый из общего списка (он новейший).
-    TAG=$(wget -qO- "https://api.github.com/repos/$REPO/releases?per_page=1" 2>/dev/null \
+    # Последний стабильный релиз. Общий список (/releases) поставил бы на
+    # роутер предвыпуск следующей линии, а `lxd update` на более старую
+    # версию не возвращает.
+    TAG=$(wget -qO- "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
           | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)
-    # запасной путь: стабильный релиз, если список не отдался
-    [ -z "$TAG" ] && TAG=$(wget -qO- "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
-                           | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)
     if [ -z "$TAG" ]; then
         warn "не смог узнать последний релиз (нет интернета или лимит GitHub API)"
         TAG=$(ask "укажите тег релиза вручную (см. https://github.com/$REPO/releases)" "")
@@ -625,17 +623,21 @@ else
     fi
 fi
 
-# log_file на tmpfs: ротируемый лог демона не должен изнашивать overlay-флеш.
+# daemon.log.file на tmpfs: ротируемый лог демона не должен изнашивать overlay-флеш.
 # commands.update: кнопка Update лаунчера запускает штатный апдейтер ядра (SPEC 128/129).
-cat > "$STATE_DIR/daemon.json" <<EOF
+(umask 077; cat > "$STATE_DIR/daemon.json") <<EOF
 {
-  "listen": {
-    "address": [$LISTEN_ADDR],
-    "port": $PORT
+  "api": {
+    "listen": {
+      "address": [$LISTEN_ADDR],
+      "port": $PORT
+    },
+    "tls": true,
+    "secret": "$SECRET"
   },
-  "log_file": "/tmp/lxd.log",
-  "tls": true,
-  "secret": "$SECRET",
+  "daemon": {
+    "log": { "file": "/tmp/lxd.log" }
+  },
   "commands": {
     "update": "$BIN lxd update"
   }
@@ -695,9 +697,10 @@ start_service() {
     procd_set_param respawn 600 5 10
     procd_set_param stdout 1
     procd_set_param stderr 1
-    # Stop budget: the post_stop hook ($STATE_DIR/hooks/post_stop, SPEC 135) runs
-    # synchronously under SIGTERM; procd's default 5 s would SIGKILL it mid-way.
-    procd_set_param term_timeout 30
+    # Stop budget: a stop waits for the core to close (up to 31 s, SPEC 182), then
+    # the post_stop hook ($STATE_DIR/hooks/post_stop, SPEC 135) runs; procd's
+    # default 5 s would SIGKILL both mid-way.
+    procd_set_param term_timeout 50
     procd_close_instance
 }
 EOF

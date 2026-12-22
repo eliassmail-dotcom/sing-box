@@ -109,33 +109,89 @@ func TestServerIdentityUnreadableCertFails(t *testing.T) {
 	}
 }
 
-func TestServerIdentityKeyWithoutCertFails(t *testing.T) {
+// A start cut short between the two files leaves half a pair, or an empty file
+// after a power loss. No client has pinned it yet, so the next start makes a
+// new pair instead of refusing forever.
+func TestServerIdentityHalfPairRecreated(t *testing.T) {
+	for name, damage := range map[string]func(certPath, keyPath string) error{
+		"key only":   func(certPath, keyPath string) error { return os.Remove(certPath) },
+		"cert only":  func(certPath, keyPath string) error { return os.Remove(keyPath) },
+		"empty cert": func(certPath, keyPath string) error { return os.Truncate(certPath, 0) },
+		"empty key":  func(certPath, keyPath string) error { return os.Truncate(keyPath, 0) },
+		// The start that repairs "cert only" writes the new key and is cut
+		// short before the certificate.
+		"key of another pair": func(certPath, keyPath string) error {
+			other, err := generateIdentity("other", time.Now())
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(keyPath, other.keyPEM, 0o600)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			first, err := loadOrCreateServerIdentity(dir, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = damage(filepath.Join(dir, "server_cert.pem"), filepath.Join(dir, "server_key.pem")); err != nil {
+				t.Fatal(err)
+			}
+			recreated, err := loadOrCreateServerIdentity(dir, time.Now())
+			if err != nil {
+				t.Fatal("half a pair must not refuse the start:", err)
+			}
+			if recreated.fingerprint == first.fingerprint {
+				t.Fatal("the pair was not recreated")
+			}
+			again, err := loadOrCreateServerIdentity(dir, time.Now())
+			if err != nil || again.fingerprint != recreated.fingerprint {
+				t.Fatal("the recreated pair is not stable:", err)
+			}
+		})
+	}
+}
+
+// With clients enrolled, half a pair is not a first start cut short: they pin
+// the certificate, and a new one would lock them all out silently.
+func TestServerIdentityHalfPairKeptForClients(t *testing.T) {
 	dir := t.TempDir()
 	if _, err := loadOrCreateServerIdentity(dir, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	keyPath := filepath.Join(dir, "server_key.pem")
+	if err := (&store{dir: dir}).SaveClients([]trustedClient{{Name: "laptop", Fingerprint: "f"}}); err != nil {
+		t.Fatal(err)
+	}
+	certPath, keyPath := filepath.Join(dir, "server_cert.pem"), filepath.Join(dir, "server_key.pem")
 	keyBefore, err := os.ReadFile(keyPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = os.Remove(filepath.Join(dir, "server_cert.pem")); err != nil {
+	if err = os.Remove(certPath); err != nil {
 		t.Fatal(err)
 	}
-
 	_, err = loadOrCreateServerIdentity(dir, time.Now())
-	if err == nil {
-		t.Fatal("orphaned key must fail the load, not be silently replaced")
+	if err == nil || !strings.Contains(err.Error(), certPath) || !strings.Contains(err.Error(), "restore") {
+		t.Fatal("the refusal must name the missing file and the way out, got:", err)
 	}
-	if !strings.Contains(err.Error(), "server key exists") {
-		t.Fatal("error must explain the orphaned key, got:", err)
+	if keyAfter, _ := os.ReadFile(keyPath); !bytes.Equal(keyBefore, keyAfter) {
+		t.Fatal("the key was rewritten on a refused load")
 	}
-	keyAfter, err := os.ReadFile(keyPath)
+
+	// The same for a certificate and a key that do not belong together.
+	other, err := generateIdentity("other", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(keyBefore, keyAfter) {
-		t.Fatal("orphaned key was rewritten on load failure")
+	if err = os.WriteFile(certPath, other.certPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = loadOrCreateServerIdentity(dir, time.Now())
+	if err == nil || !strings.Contains(err.Error(), keyPath+" is not the key of "+certPath) {
+		t.Fatal("a mismatched pair with clients enrolled must refuse and say why, got:", err)
+	}
+	if certAfter, _ := os.ReadFile(certPath); !bytes.Equal(other.certPEM, certAfter) {
+		t.Fatal("the certificate was rewritten on a refused load")
 	}
 }
 

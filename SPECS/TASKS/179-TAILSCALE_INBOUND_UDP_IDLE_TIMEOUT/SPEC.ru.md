@@ -6,16 +6,26 @@
 
 | Поле | Значение |
 |------|----------|
-| Тип | B (bug) — UDP-сессии, пришедшие из tailnet, не закрываются никогда; `udp_timeout` endpoint'а `tailscale` не применяется |
-| Статус | I (implemented) — решение владельца 2026-12-10 (простаивающие UDP-сессии из tailnet висеть не должны); тесты стенда красные до исправления и зелёные после, lx-ci гоняет их под `-race`; не выпущено, на роутере не прогонялось |
+| Тип | B (баг) — UDP-сессии, пришедшие из tailnet, не закрываются никогда; `udp_timeout` endpoint'а `tailscale` не применяется |
+| Статус | I (реализовано) — решение владельца 2026-12-10 (простаивающие UDP-сессии из tailnet висеть не должны); тесты стенда красные до исправления и зелёные после, lx-ci гоняет их под `-race`; на роутере не прогонялось. Выпущено в `v1.14.8-lx.53` (2026-12-11). **Снято 2026-12-14** на `lx` ([`d5b7200f0`](https://github.com/Leadaxe/sing-box-lx/commit/d5b7200f0eb148c8f95fcbd407c0fdff77c36e98)) и 2026-12-19 на `lx-1.15` ([`3c376d02f`](https://github.com/Leadaxe/sing-box-lx/commit/3c376d02f77ef06a9ed3ffd95178241b5474cf03)): апстрим сам применяет `udp_timeout` к этим потокам, см. §7 |
 | Ветка | `lx` |
 | Build-tag | `with_tailscale` (пакет); файлы под `with_gvisor`, как `endpoint.go` |
 | Источник | Дамп горутин с роутера с lxd, ядро `v1.14.6-lx.43`, 2026-12-10 (тот же дамп, что в [178](../178-TAILSCALE_CLOSE_NETSTACK_QUEUE_HANG/SPEC.ru.md)): процесс работал 4 суток и держал 1097 UDP-сессий из tailnet возрастом от 7 часов до 3 суток |
 | Связано | [178](../178-TAILSCALE_CLOSE_NETSTACK_QUEUE_HANG/SPEC.ru.md) (зависание закрытия, найденное в том же дампе) |
 
+## Оглавление
+
+- [1. Что видит человек и что должен видеть](#1-что-видит-человек-и-что-должен-видеть)
+- [2. Причина](#2-причина)
+- [3. Что сделано](#3-что-сделано)
+- [4. Чем проверено](#4-чем-проверено)
+- [5. Что не закрыто](#5-что-не-закрыто)
+- [6. Файлы](#6-файлы)
+- [7. Чем закрыто в апстриме](#7-чем-закрыто-в-апстриме)
+
 ## 1. Что видит человек и что должен видеть
 
-**Сейчас.** Роутер, который обслуживает tailnet — как exit node, как
+**До исправления.** Роутер, который обслуживает tailnet — как exit node, как
 subnet router или как сервис на своём адресе Tailscale, — копит UDP-сессии.
 Каждый UDP-поток с устройства tailnet держит две горутины и два сокета (один
 в netstack Tailscale, один исходящий), пока ядро не остановят. На роутере в
@@ -99,9 +109,9 @@ endpoint'а через настоящий исходящий `direct` на UDP-�
 
 Стенд дал и замер, оставшийся открытым в
 [178](../178-TAILSCALE_CLOSE_NETSTACK_QUEUE_HANG/SPEC.ru.md): на настоящем
-`tsnet.Server.Close` с журналом уровня trace — 0 строк
+`tsnet.Server.Close` с логом уровня trace — 0 строк
 `ReadContext-for-write` за 7 закрытий (узел без соединений; остальные
-строки `[v2]` закрытия в журнал попадают).
+строки `[v2]` закрытия в лог попадают).
 
 Тесты идут около 20 с, сети не требуют и лежат в пакете, который lx-ci
 гоняет под `-race`.
@@ -115,13 +125,48 @@ endpoint'а через настоящий исходящий `direct` на UDP-�
 
 - Снятие: когда апстрим сам начнёт применять `udp_timeout` к потокам этого
   обработчика; сверять на каждом мерже `upstream/stable` (UDP-обработчик в
-  `postStart`).
+  `postStart`). **Выполнено 2026-12-13** (§7).
 - Поток, который молчит дольше `udp_timeout` и потом возобновляется, уходит
   новой сессией с новым исходящим портом. Кому нужна более долгая тишина,
   ставит больший `udp_timeout` на endpoint.
 
 ## 6. Файлы
 
-- `protocol/tailscale/inbound_udp_timeout_lx.go` — `newInboundPacketConnectionLx` (новый)
-- `protocol/tailscale/endpoint.go` — UDP-обработчик в `postStart`, одна строка `// lx: SPEC 179`
+- `protocol/tailscale/inbound_udp_timeout_lx.go` — `newInboundPacketConnectionLx`; удалён 2026-12-14
+- `protocol/tailscale/endpoint.go` — UDP-обработчик в `postStart`, одна строка `// lx: SPEC 179`; удалена 2026-12-14
 - `protocol/tailscale/inbound_udp_timeout_lx_test.go` — тесты стенда (новый)
+
+## 7. Чем закрыто в апстриме
+
+| Что | Коммит | Дата |
+|-----|--------|------|
+| Наше исправление | [`2631120a5`](https://github.com/Leadaxe/sing-box-lx/commit/2631120a54bfaf30148def01b18ae52ee007e174) | 2026-12-10, выпущено в `v1.14.8-lx.53` |
+| Исправление апстрима, первый вариант | [`dcd228151`](https://github.com/SagerNet/sing-box/commit/dcd22815181454fdc9d68a64b931a70321782207) «Fix idle UDP session cleanup for Tailscale inbound traffic» | 2026-12-13 |
+| Наше исправление снято на `lx` | [`d5b7200f0`](https://github.com/Leadaxe/sing-box-lx/commit/d5b7200f0eb148c8f95fcbd407c0fdff77c36e98) | 2026-12-14 |
+| Исправление апстрима, второй вариант | [`810351fd0`](https://github.com/SagerNet/sing-box/commit/810351fd0367971bf7dbd90772ca860b32952d7e) «Fix Tailscale inbound UDP idle timeout being applied by the router», с бампом sing до [`7151e5119`](https://github.com/SagerNet/sing/commit/7151e5119da691e588cb169dac6ecf4a45c4fc5f) «canceler: Respect earlier read deadlines on timeout packet connections» | 2026-12-15 |
+| Наше исправление снято на `lx-1.15` | [`3c376d02f`](https://github.com/Leadaxe/sing-box-lx/commit/3c376d02f77ef06a9ed3ffd95178241b5474cf03) | 2026-12-19 |
+
+Оба коммита апстрима есть в `upstream/stable` и `upstream/testing`. На `lx`
+с синка 2026-12-13 работает первый вариант, второй придёт следующим синком
+`upstream/stable`; на `lx-1.15` второй уже есть.
+
+**Первый вариант — сделано иначе, с тем же эффектом.** Новое поле
+`InboundUDPTimeout` в метаданных, его заполняет endpoint в
+`NewPacketConnectionEx`; `route/conn.go` берёт меньшее из него и таймаута
+правила или протокола. Как и у нас, DNS-поток закрывается через 10 с, а
+правило маршрута может сократить таймаут, но не продлить дальше `udp_timeout`.
+
+**Второй вариант — тот же приём, что у нас, источник неизвестен.** Поле
+убрано, соединение оборачивается в endpoint до маршрутизации:
+`ctx, conn = canceler.NewPacketConn(ctx, conn, t.udpTimeout)` — почти дословно
+строка из нашего `newInboundPacketConnectionLx`, и по той же причине, что в
+нашем §3 (таймаут на соединении, а не в роутере). У нас обёртка стояла вокруг
+вызова в UDP-обработчике, у апстрима — внутри `NewPacketConnectionEx`. Наш
+коммит был публичным на пять дней раньше, но в коммите апстрима однострочное
+сообщение, нет `Co-authored-by`, нет issue и pull request; ничто не
+подтверждает, что взято у нас.
+
+Отличий в поведении нет. Мы не оборачивали при `udp_timeout` 0, у апстрима
+такой проверки нет, но endpoint при нулевой опции ставит значение по
+умолчанию (5 мин), так что таймаут нулём не бывает.
+`inbound_udp_timeout_lx_test.go` остался и проверяет код апстрима.

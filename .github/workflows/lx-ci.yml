@@ -10,13 +10,14 @@ name: lx-ci
 #     code lives. Doc-only commits are skipped anyway (paths-ignore below).
 #   * Doc-only commits (md/docs/SPECS/LICENSE) skip CI entirely (paths-ignore).
 #   * push / pull_request → only the cheap jobs:
-#       - `lint`        : go vet (lx packages) + gofmt on lx-owned files
-#       - `build-check` : one native build (with_xhttp,with_awg) + sing-box check,
+#       - `lint`        : go vet and tests (lx packages) + gofmt over the whole tree
+#       - `build-check` : one native build (full LX_TAGS) + sing-box check of every
+#                         config in lx-test/config,
 #                         plus a tagless baseline build for the negative check.
-#   * `cross` (6 platforms) and `android` (gomobile AAR) are HEAVY → they run only
+#   * `cross` (6 platforms and the two reduced tag sets of the release) and `android` (gomobile AAR) are HEAVY → they run only
 #     on a manual `workflow_dispatch` (Actions → lx-ci → Run workflow, or
 #     `gh workflow run lx-ci.yml --ref lx`). They are NEVER on push.
-#   * A release tag `v*-lx.*` builds all 6 desktop targets + both AARs and publishes
+#   * A release tag `v*-lx.*` builds every release target + both AARs and publishes
 #     them via lx-release.yml — so the full cross/AAR proof always runs before shipping.
 #   * Rapid successive pushes cancel superseded runs (concurrency).
 
@@ -73,7 +74,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-        with: { submodules: recursive, fetch-depth: 0 }
+        with: { fetch-depth: 0 }
+      # Only the forks from go.mod: `submodules: recursive` would also clone
+      # upstream's client apps (clients/*), which no lx job builds.
+      - name: Fork submodules
+        run: git submodule update --init --depth 1 submodules/*
       - name: Go toolchain pin
         id: go_pin
         run: echo "version=$(tr -d '[:space:]' < go.version | sed 's/^go//')" >> "$GITHUB_OUTPUT"
@@ -94,7 +99,7 @@ jobs:
             ./option/ ./constant/ ./transport/v2ray/ ./transport/v2rayxhttp/ \
             ./protocol/wireguard/ ./transport/wireguard/ ./lxd/
           # trusttunnel (SPEC 133/134): upstream-form files, so no _lx suffix —
-          # the packages are listed here and in the gofmt filter explicitly.
+          # the packages are listed here explicitly.
           go vet \
             -tags "${BASE_TAGS},with_trusttunnel" \
             ./transport/trusttunnel/ ./protocol/trusttunnel/ ./include/
@@ -122,19 +127,14 @@ jobs:
             -tags "${BASE_TAGS},with_xhttp,with_awg,with_lx_command,with_lxd,with_lx_chain" \
             ./lxd/ ./cmd/sing-box/
 
-      - name: gofmt (lx-owned files only)
+      # The whole tree: upstream enforces gofumpt on its own files, so they are
+      # clean as well, and a list of ours would miss new packages.
+      - name: gofmt
         run: |
-          # Only our downstream files — never the whole upstream tree.
-          # Generated *.pb.go are excluded (machine output, not hand-edited).
-          files=$(git ls-files '*.go' | grep -E 'v2rayxhttp|_xhttp|_awg|_lx(_test)?\.go|_command_lx|^lxd/|trusttunnel|^protocol/impair/|lx_impair' | grep -v '\.pb\.go' || true)
-          echo "checking:"; echo "$files"
-          if [ -n "$files" ]; then
-            bad=$(gofmt -l $files)
-            if [ -n "$bad" ]; then
-              echo "gofmt needs running on:"; echo "$bad"; exit 1
-            fi
+          bad=$(git ls-files -z '*.go' | xargs -0 gofmt -l)
+          if [ -n "$bad" ]; then
+            echo "gofmt needs running on:"; echo "$bad"; exit 1
           fi
-          echo "OK: lx files are gofmt-clean"
 
       # The lxd daemon package only exists behind with_lxd — without an
       # explicit test step its suite is "[no test files]" everywhere and rots
@@ -164,8 +164,13 @@ jobs:
             -ldflags "-checklinkname=0" \
             -tags "${BASE_TAGS},with_lx_command" \
             ./protocol/tailscale/
-          (cd lxd && sudo "$RUNNER_TEMP/lxd.test" -test.count=1 -test.v -test.run 'Root|Taildrop|Trust|DaemonDirs')
-          (cd protocol/tailscale && sudo "$RUNNER_TEMP/tailscale.test" -test.count=1 -test.v -test.run 'Taildrop')
+          set -o pipefail
+          {
+            (cd lxd && sudo "$RUNNER_TEMP/lxd.test" -test.count=1 -test.v -test.run 'Root|Taildrop|Trust|DaemonDirs')
+            (cd protocol/tailscale && sudo "$RUNNER_TEMP/tailscale.test" -test.count=1 -test.v -test.run 'Taildrop')
+          } 2>&1 | tee "$RUNNER_TEMP/root.log"
+          # A renamed test would leave -run with nothing to run and the step green.
+          if grep -q 'no tests to run' "$RUNNER_TEMP/root.log"; then exit 1; fi
 
       - name: go test (HTTP outbound, race)
         run: go test -race -count=1 ./protocol/http/
@@ -182,20 +187,50 @@ jobs:
       # route rides along for the SPEC 167 rule-match counters, whose real half
       # is behind with_lx_command (the route step below runs the stub half), and
       # protocol/tun for the auto_redirect queue's mark (SPEC 167 П3а).
-      - name: go test (SPEC 139 connection test, race)
+      # log: the line as an object for a platform receiver (SPEC 192), its daemon and
+      # libbox halves run in the same step.
+      # experimental/clashapi: the delay probes in the core context (issue #96).
+      # The last lines are packages of other tasks: lxmtu (SPEC 120), sniffers, the
+      # guards of dropped hotfixes (interrupt — SPEC 084, trojan and vless — SPEC 045,
+      # rule — SPEC 013), VLESS encryption, stream errors of the v2ray transports, and
+      # the stands over a live box (chain, initerr, zombie).
+      - name: go test (SPEC 139 connection test and other lx packages, race)
         run: |
           go test -race -count=1 \
             -ldflags "-checklinkname=0" \
             -tags "${BASE_TAGS},with_xhttp,with_awg,with_lx_command,with_lxd,with_lx_chain" \
             ./common/lxtrace/ ./common/lxdatagram/ ./common/stun/ ./common/dialer/ ./daemon/ ./experimental/libbox/ ./route/ \
             ./dns/ ./dns/transport/ ./dns/transport/fakeip/ ./dns/transport/quic/ ./dns/transport/group/ ./protocol/dns/ ./service/resolved/ ./protocol/group/ ./protocol/chain/ \
-            ./common/trafficcontrol/ ./common/urltest/ ./protocol/tun/ \
+            ./common/trafficcontrol/ ./common/urltest/ ./protocol/tun/ ./log/ ./experimental/clashapi/ \
             ./common/lxhandshake/ ./protocol/socks/ ./transport/v2rayhttpupgrade/ \
-            ./protocol/masque/... ./protocol/hysteria2/ ./protocol/tuic/ ./transport/v2rayxhttp/ ./lx-test/conntest/
+            ./protocol/masque/... ./protocol/hysteria2/ ./protocol/tuic/ ./transport/v2rayxhttp/ ./lx-test/conntest/ \
+            ./common/lxmtu/ ./common/lxmss/ ./common/sniff/ ./common/interrupt/ ./common/tlsfragment/ ./common/badh2/ ./common/grpcname/ \
+            ./protocol/vless/ ./protocol/trojan/ ./protocol/wireguard/ ./route/rule/ ./transport/masque/... \
+            ./transport/v2raygrpc/ ./transport/v2raygrpclite/ ./transport/v2rayhttp/ \
+            ./lx-test/initerr/ ./lx-test/zombie/
+          # Without -race: the stand's server is a shadowsocks 2022 inbound, and
+          # upstream's sing-shadowsocks races there (shadowaead_2022.serverConn:
+          # Close reads the writer the first Write sets). The chain code itself
+          # runs under -race above, in ./protocol/chain/.
+          go test -count=1 \
+            -ldflags "-checklinkname=0" \
+            -tags "${BASE_TAGS},with_xhttp,with_awg,with_lx_command,with_lxd,with_lx_chain" \
+            ./lx-test/chain/
           go test -count=1 \
             -ldflags "-checklinkname=0" \
             -tags "${BASE_TAGS},with_xhttp,with_awg,with_lx_command" \
-            ./common/tls/ -run 'Reality|Lx'
+            ./common/tls/ -run 'Reality|Lx|RecordFragment'
+          # Without -race: its checkptr stops on the uintptr arithmetic of
+          # sing-vmess NewVisionConn, which is upstream's code.
+          go test -count=1 \
+            -ldflags "-checklinkname=0" \
+            -tags "${BASE_TAGS}" \
+            ./protocol/vless/encryption/
+          # The half without with_lx_command: every RPC of ours answers Unimplemented.
+          go test -count=1 \
+            -ldflags "-checklinkname=0" \
+            -tags "${BASE_TAGS}" \
+            ./daemon/ ./common/lxtrace/ ./lx-test/conntest/ ./transport/wireguard/
 
       # tailscale endpoint lx code: SPEC 112 send headroom, SPEC 115 peer path,
       # SPEC 149 on/off switch and login refusals, control HTTPS. No other step
@@ -210,22 +245,29 @@ jobs:
       # trusttunnel core and adapters (SPEC 133/134): the core's end-to-end
       # tests run client against server in-process over H2 and, with
       # with_quic from BASE_TAGS, over H3.
+      # The core runs under -race: closing an HTTP/3 stream during a write
+      # (SPEC 133) fails there only.
       - name: go test (trusttunnel)
         run: |
+          go test -race -count=1 \
+            -ldflags "-checklinkname=0" \
+            -tags "${BASE_TAGS},with_trusttunnel,with_lx_command" \
+            ./transport/trusttunnel/
           go test -count=1 \
             -ldflags "-checklinkname=0" \
-            -tags "${BASE_TAGS},with_trusttunnel" \
-            ./transport/trusttunnel/ ./protocol/trusttunnel/
+            -tags "${BASE_TAGS},with_trusttunnel,with_lx_command" \
+            ./protocol/trusttunnel/
 
       # openvpn: the lx normalisation of inline material (SPEC 185). Without
       # this step an upstream merge that rewrites materialSource could drop
       # the `lx:` block and CI would stay green. The whole package runs.
+      # openconnect rides along for the session facts of lx.fast_fail (SPEC 187).
       - name: go test (openvpn)
         run: |
           go test -count=1 \
             -ldflags "-checklinkname=0" \
             -tags "${BASE_TAGS}" \
-            ./protocol/openvpn/
+            ./protocol/openvpn/ ./protocol/openconnect/
 
       # impair test outbound (SPEC 164, FEATURE 020): the link model on a fake
       # clock and the loopback integration tests (rate, delay, loss, outages,
@@ -252,7 +294,7 @@ jobs:
           go test -count=1 \
             -ldflags "-checklinkname=0" \
             -tags "${BASE_TAGS},with_xhttp,with_awg,with_lx_command,with_lxd,with_lx_chain,with_trusttunnel" \
-            -run 'SniffGuard|ApplyLXOptions|BoxClose' .
+            -run 'SniffGuard|ApplyLXOptions|BoxClose|PrePass|MTUAlign' .
 
       # SPEC 174: the rule-set viewer reads sing's domain set through a
       # mirror of its layout; TestLXDomainSetMirror is the guard that a sing
@@ -306,15 +348,47 @@ jobs:
       # not ours to gate.
       - name: go test (sing-tun fork, SPEC 040 accept loop, SPEC 173 rp_filter log, race)
         working-directory: submodules/sing-tun
-        run: go test -race -count=1 -v -run 'TestSystemAcceptLoop|TestRPFilterLog' .
+        run: |
+          set -o pipefail
+          go test -race -count=1 -v -run 'TestSystemAcceptLoop|TestRPFilterLog' . 2>&1 | tee "$RUNNER_TEMP/run.log"
+          if grep -q 'no tests to run' "$RUNNER_TEMP/run.log"; then exit 1; fi
 
       # The wireguard-go fork is a module of its own too. Its device package
       # carries the AWG classifier and the handshake recovery (SPEC 041); a
       # regression there drops handshakes silently. The whole package runs: it is our
       # fork, and the suite takes seconds.
-      - name: go test (wireguard-go fork, device, race)
+      # conn carries the lx patches of the bind: SPEC 026, 069, 160.
+      - name: go test (wireguard-go fork, device and conn, race)
         working-directory: submodules/wireguard-go
-        run: go test -race -count=1 -v ./device/
+        run: go test -race -count=1 -v ./device/ ./conn/
+
+      # The sing-quic fork is a module of its own as well. SPEC 193, issue #97:
+      # the hysteria2, tuic and hysteria clients must hand received datagrams to
+      # the session queue in QUIC receive order, and a full queue must drop
+      # without holding up another session. Only the lx tests run.
+      - name: go test (sing-quic fork, SPEC 193 datagram order, race)
+        working-directory: submodules/sing-quic
+        run: |
+          set -o pipefail
+          go test -race -count=1 -v -run 'TestClientReceive' ./hysteria2/ ./tuic/ ./hysteria/ 2>&1 | tee "$RUNNER_TEMP/run.log"
+          if grep -q 'no tests to run' "$RUNNER_TEMP/run.log"; then exit 1; fi
+
+      # The utls fork: the Chrome 155 fingerprint and the release of the handshake
+      # state after it completes. Only the lx tests run.
+      - name: go test (utls fork)
+        working-directory: submodules/utls
+        run: |
+          set -o pipefail
+          go test -count=1 -v -run 'TestReleaseHandshakeState|TestChrome155|TestChrome133Cap' . 2>&1 | tee "$RUNNER_TEMP/run.log"
+          if grep -q 'no tests to run' "$RUNNER_TEMP/run.log"; then exit 1; fi
+
+      # The gvisor fork: SPEC 048, a segment that arrives before the handshake exists.
+      - name: go test (gvisor fork, SPEC 048)
+        working-directory: submodules/gvisor
+        run: |
+          set -o pipefail
+          go test -count=1 -v -run 'TestHandleConnectingWithNilHandshake' ./pkg/tcpip/transport/tcp/ 2>&1 | tee "$RUNNER_TEMP/run.log"
+          if grep -q 'no tests to run' "$RUNNER_TEMP/run.log"; then exit 1; fi
 
   # SPEC 103 §4.2 p. 9: the Windows service code runs its tests on Windows —
   # the handler, the command line round trip, the file-level half of the
@@ -331,7 +405,10 @@ jobs:
       - name: Long paths
         run: git config --global core.longpaths true
       - uses: actions/checkout@v5
-        with: { submodules: recursive }
+      # Only the forks from go.mod: `submodules: recursive` would also clone
+      # upstream's client apps (clients/*), which no lx job builds.
+      - name: Fork submodules
+        run: git submodule update --init --depth 1 submodules/*
       - name: Go toolchain pin
         id: go_pin
         run: echo "version=$(tr -d '[:space:]' < go.version | sed 's/^go//')" >> "$GITHUB_OUTPUT"
@@ -355,26 +432,23 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          submodules: recursive     # with_awg needs submodules/wireguard-go
           fetch-depth: 0            # full history (version comes from upstream.version, not tags)
+      # Only the forks from go.mod: `submodules: recursive` would also clone
+      # upstream's client apps (clients/*), which no lx job builds.
+      - name: Fork submodules
+        run: git submodule update --init --depth 1 submodules/*
       - name: Go toolchain pin
         id: go_pin
         run: echo "version=$(tr -d '[:space:]' < go.version | sed 's/^go//')" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@v6
         with: { go-version: '${{ steps.go_pin.outputs.version }}' }
 
-      - name: Build (full lx — with_xhttp,with_awg,with_lx_command,with_lxd)
-        run: make -f Makefile.lx lx-build LX_TAGS="${BASE_TAGS},with_xhttp,with_awg,with_lx_command,with_lxd"
+      # LX_TAGS itself, the set of the release, and every config of lx-test/config.
+      - name: Build (full LX_TAGS) and check the sample configs
+        run: make -f Makefile.lx lx-check
 
       - name: Version
         run: ./sing-box version
-
-      - name: Check feature configs (must pass)
-        run: |
-          ./sing-box check -c lx-test/config/xhttp_reality.json
-          ./sing-box check -c lx-test/config/awg2_basic.json
-          ./sing-box check -c lx-test/config/awg2_ranged.json
-          ./sing-box check -c lx-test/config/awg3_full.json
 
       - name: Build baseline (no lx features) for the negative check
         run: make -f Makefile.lx lx-build LX_TAGS="${BASE_TAGS}" LX_OUTPUT=sing-box-baseline
@@ -410,17 +484,21 @@ jobs:
         run: |
           set -euo pipefail
           marker="rebuild with -tags with_lx_command"
-          if ! strings -a sing-box-baseline | grep -qF "$marker"; then
+          # Through files: with `| grep -q` grep leaves at the first match, the
+          # writer dies of SIGPIPE and pipefail turns a match into a miss.
+          strings -a sing-box-baseline > "$RUNNER_TEMP/baseline.txt"
+          strings -a sing-box > "$RUNNER_TEMP/full.txt"
+          if ! grep -qF "$marker" "$RUNNER_TEMP/baseline.txt"; then
             echo "FAIL: tagless baseline is missing the Unimplemented stub marker"; exit 1
           fi
-          if strings -a sing-box | grep -qF "$marker"; then
+          if grep -qF "$marker" "$RUNNER_TEMP/full.txt"; then
             echo "FAIL: full lx build still carries the Unimplemented stub marker"; exit 1
           fi
           echo "OK: with_lx_command toggles the handler (stub only in baseline)"
 
   # ---- Heavy (manual workflow_dispatch only — never on push) ----------------
   # Cross-platform: prove the merged AWG fork + XHTTP compile everywhere.
-  # On a release tag this is covered by lx-release.yml (all 6 desktop targets).
+  # On a release tag this is covered by lx-release.yml.
   cross:
     if: github.event_name == 'workflow_dispatch'
     name: cross ${{ matrix.goos }}/${{ matrix.goarch }}
@@ -430,9 +508,18 @@ jobs:
       matrix:
         goos: [linux, darwin, windows]
         goarch: [amd64, arm64]
+        # The reduced tag sets of lx-release.yml, which nothing else compiles
+        # before a tag (Windows 7 with stock Go here).
+        include:
+          - { goos: windows, goarch: "386", drop: "with_naive_outbound with_lxd" }
+          - { goos: linux, goarch: mips, gomips: softfloat, drop: "with_naive_outbound with_purego" }
     steps:
       - uses: actions/checkout@v5
-        with: { submodules: recursive, fetch-depth: 0 }
+        with: { fetch-depth: 0 }
+      # Only the forks from go.mod: `submodules: recursive` would also clone
+      # upstream's client apps (clients/*), which no lx job builds.
+      - name: Fork submodules
+        run: git submodule update --init --depth 1 submodules/*
       - name: Go toolchain pin
         id: go_pin
         run: echo "version=$(tr -d '[:space:]' < go.version | sed 's/^go//')" >> "$GITHUB_OUTPUT"
@@ -442,9 +529,10 @@ jobs:
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
+          GOMIPS: ${{ matrix.gomips }}
         run: |
           make -f Makefile.lx lx-build \
-            LX_TAGS="${BASE_TAGS},with_xhttp,with_awg" \
+            LX_TAGS="$(make -f Makefile.lx -s lx-print-tags LX_TAGS_DROP="${{ matrix.drop }}")" \
             LX_OUTPUT="sing-box-${{ matrix.goos }}-${{ matrix.goarch }}"
 
       - uses: actions/upload-artifact@v6
@@ -463,7 +551,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-        with: { submodules: recursive, fetch-depth: 0 }
+        with: { fetch-depth: 0 }
+      # Only the forks from go.mod: `submodules: recursive` would also clone
+      # upstream's client apps (clients/*), which no lx job builds.
+      - name: Fork submodules
+        run: git submodule update --init --depth 1 submodules/*
       # SPEC 044: AAR must be built with Go >= 1.25 — a go1.24-built libbox
       # kills all quic-go outbounds on some vendor Android kernels (see
       # lx-release.yml build_android for the full story).
@@ -474,7 +566,7 @@ jobs:
         with: { go-version: '${{ steps.go_pin.outputs.version }}' }
       - name: Setup Android NDK
         id: setup-ndk
-        uses: nttld/setup-ndk@v1
+        uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1.6.0
         # lx: r28c = 28.2.13676358 — та же ревизия, что у сопровождающего локально.
         # Прежнее `r28` — НЕ алиас на последнюю: это отдельный архив от 05.02.2025
         # (r28/r28b/r28c — три разных файла), т.е. CI собирал AAR на две ревизии
@@ -517,7 +609,11 @@ jobs:
           - { arch: mipsle, gomips: softfloat, asset: linux-mipsle-softfloat }
     steps:
       - uses: actions/checkout@v5
-        with: { submodules: recursive, fetch-depth: 0 }
+        with: { fetch-depth: 0 }
+      # Only the forks from go.mod: `submodules: recursive` would also clone
+      # upstream's client apps (clients/*), which no lx job builds.
+      - name: Fork submodules
+        run: git submodule update --init --depth 1 submodules/*
       - name: Go toolchain pin
         id: go_pin
         run: echo "version=$(tr -d '[:space:]' < go.version | sed 's/^go//')" >> "$GITHUB_OUTPUT"
@@ -581,9 +677,13 @@ jobs:
       - name: Verify static (no libdl)
         run: |
           set -xeuo pipefail
-          file "sing-box-${{ matrix.asset }}"
-          file "sing-box-${{ matrix.asset }}" | grep -q "statically linked"
-          if strings -a "sing-box-${{ matrix.asset }}" | grep -q "libdl.so.2"; then
+          # Through files: with `| grep -q` grep leaves at the first match, the
+          # writer dies of SIGPIPE and pipefail turns a match into a miss.
+          file "sing-box-${{ matrix.asset }}" > "$RUNNER_TEMP/file.txt"
+          cat "$RUNNER_TEMP/file.txt"
+          grep -q "statically linked" "$RUNNER_TEMP/file.txt"
+          strings -a "sing-box-${{ matrix.asset }}" > "$RUNNER_TEMP/strings.txt"
+          if grep -qF "libdl.so.2" "$RUNNER_TEMP/strings.txt"; then
             echo "FAIL: libdl.so.2 reference present — not a static musl build"; exit 1
           fi
           echo "OK: statically linked, no libdl.so.2"

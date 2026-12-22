@@ -61,7 +61,7 @@ var pinCronetLibrary func()
 // loopback, без секрета (FEATURE 014 §2). Всё остальное — только через
 // daemon.json: connection-флагов у демона НЕТ по построению, поэтому
 // вопрос «кто побеждает — файл или флаг» не существует.
-const devDefaultListen = "127.0.0.1:9091"
+const devDefaultListen = lxd.DefaultListen
 
 // commandLxd is the daemon: bare `sing-box lxd` hosts the core in-process
 // behind a reload-surviving control channel. Client management lives under
@@ -112,6 +112,16 @@ service started — the VPN is down for 10-20 s, and the device must stay
 powered while the flash is written. A new service that does not come up is
 replaced by the old binary from its copy.
 
+The config and the core are checked through the daemon's state directory:
+--state-dir, else LXD_STATE_DIR (set for the daemon's named commands), else the
+installed service's default; a service without daemon.json is asked at the
+daemon's own defaults. When the directory is not found or daemon.json cannot be
+read, the update refuses before it changes anything; --no-restart replaces the binary without these checks.
+
+The latest stable release is taken, of the next line (1.15.x after 1.14.x) too.
+--prerelease adds the rc builds of the running version's own line; an rc of
+another line is never taken.
+
 Exit codes: 0 updated or already up to date, 1 nothing changed, 2 rolled back,
 3 low-space rollback failed (the copies stay in the temp directory, the log
 says how to restore).
@@ -127,12 +137,7 @@ Expose it to the launcher as a named command in daemon.json:
 See docs-lx/lxd-daemon.md §8.5-8.6.`,
 	Args: cobra.NoArgs,
 	Run: func(cmd *cobra.Command, args []string) {
-		stateDir := ""
-		if cmd.Flags().Changed("state-dir") {
-			stateDir = lxdStateDir
-		} else if dir, found := lxd.FindServiceStateDir(); found {
-			stateDir = dir
-		}
+		stateDir := lxd.UpdateStateDir(lxdStateDir, cmd.Flags().Changed("state-dir"))
 		var code int
 		var err error
 		if lxdUpdateFinishLowSpace != "" {
@@ -240,7 +245,7 @@ func init() {
 	commandLxdClient.AddCommand(commandLxdClientRemove)
 
 	commandLxdUpdate.Flags().BoolVar(&lxdUpdateDryRun, "dry-run", false, "report installed and available versions and the asset, change nothing")
-	commandLxdUpdate.Flags().BoolVar(&lxdUpdatePrerelease, "prerelease", false, "take the newest release including rc builds (default: the latest stable)")
+	commandLxdUpdate.Flags().BoolVar(&lxdUpdatePrerelease, "prerelease", false, "take also the rc builds of the running version's line (default: the latest stable release)")
 	commandLxdUpdate.Flags().BoolVar(&lxdUpdateNoRestart, "no-restart", false, "replace the binary and stop; restart the service yourself")
 	commandLxdUpdate.Flags().StringVar(&lxdUpdateService, "service", "sing-box-lxd", "service name for the init's restart and health check")
 	commandLxdUpdate.Flags().BoolVar(&lxdUpdateLowSpace, "low-space", false, "stage in the temp directory and replace the binary with the service stopped, even when a second copy fits beside it (the automatic fallback when it does not)")
@@ -555,9 +560,7 @@ func clientConnection(stateDir string) (listen string, useTLS bool, secret strin
 	if !found {
 		return "", false, "", E.New("no daemon.json in ", stateDir, " — no installed daemon to talk to (pass --state-dir of the daemon's home)")
 	}
-	// A client dials ONE address; with several configured the first is the
-	// operator's own preference (ListenConfig.Advertise).
-	listen = fileConfig.Listen.Advertise()
+	listen = lxd.LocalAddress(fileConfig.Listen)
 	if listen == "" {
 		listen = devDefaultListen
 	}
@@ -837,7 +840,7 @@ func printServiceSummary(config lxd.DaemonConfig, stateDir string, userScope boo
 			return E.Cause(err, "service installed, but the invite file cannot be created")
 		}
 	}
-	client := lxd.NewLocalClient(config.Listen.Advertise(), config.Secret, config.TLS)
+	client := lxd.NewLocalClient(lxd.LocalAddress(config.Listen), config.Secret, config.TLS)
 	deadline := time.Now().Add(15 * time.Second)
 	for {
 		code, err := client.MintClientCode(invite.name)

@@ -26,13 +26,13 @@ const (
 
 const (
 	// DefaultStaleWindow is how long a session may stay silent before the next
-	// CONNECT on it is treated as a probe, when no idle timeout is set.
+	// CONNECT on it is accompanied by a probe, when no idle timeout is set.
 	DefaultStaleWindow = 5 * time.Minute
 
-	// staleConnectBudget bounds a CONNECT on a stale session, so that a session
-	// whose path died while idle (NAT expiry, sleep) costs seconds, not the
-	// caller's whole deadline, before it is rebuilt.
-	staleConnectBudget = 3 * time.Second
+	// staleProbeBudget is the response deadline of the _check that probes a stale
+	// session, so that a session whose path died while idle (NAT expiry, sleep)
+	// costs seconds, not the caller's whole deadline, before it is rebuilt.
+	staleProbeBudget = 3 * time.Second
 
 	// healthCheckThrottle is the silence after which a dial sends _check first;
 	// it is also the minimum distance between two checks.
@@ -67,6 +67,9 @@ type ClientOptions struct {
 	// the protocol in use; when empty it is set to it. HTTP/3 needs a
 	// configuration that yields a standard *tls.Config.
 	TLSConfig aTLS.Config
+	// TLSHandshake, when set, runs the TLS handshake of the HTTP/2 session in
+	// place of the plain aTLS.ClientHandshake.
+	TLSHandshake func(ctx context.Context, conn net.Conn, config aTLS.Config) (aTLS.Conn, error)
 	// Protocol is ProtocolHTTP2 (default) or ProtocolHTTP3.
 	Protocol string
 	QUIC     *QUICOptions
@@ -115,11 +118,25 @@ type Client struct {
 	idleTimeout    time.Duration
 	staleWindow    time.Duration
 	quicDialHook   QUICDialHook
+	tlsHandshake   func(ctx context.Context, conn net.Conn, config aTLS.Config) (aTLS.Conn, error)
+
+	// opening is held by the caller that opens a session; the others wait for
+	// it within their own contexts. access is never held during a dial.
+	opening chan struct{}
 
 	access  sync.Mutex
 	session *clientSession
+	dial    *sessionDial
 	closed  bool
 }
+
+// sessionDial is a session being opened. Reset and Close cancel it and detach
+// it from the client, which tells its caller to drop the outcome.
+type sessionDial struct {
+	cancel context.CancelFunc
+}
+
+var errSessionInterrupted = E.New("interrupted by a network change or close")
 
 func NewClient(options ClientOptions) (*Client, error) {
 	if options.Dialer == nil {
@@ -149,7 +166,7 @@ func NewClient(options ClientOptions) (*Client, error) {
 	switch protocol {
 	case ProtocolHTTP2:
 	case ProtocolHTTP3:
-		if !quicIncluded {
+		if !QUICIncluded {
 			return nil, ErrQUICNotIncluded
 		}
 		if options.QUIC != nil {
@@ -176,6 +193,10 @@ func NewClient(options ClientOptions) (*Client, error) {
 	if contextLogger == nil {
 		contextLogger = logger.NOP()
 	}
+	tlsHandshake := options.TLSHandshake
+	if tlsHandshake == nil {
+		tlsHandshake = aTLS.ClientHandshake
+	}
 	staleWindow := options.IdleTimeout
 	if staleWindow <= 0 {
 		staleWindow = DefaultStaleWindow
@@ -185,6 +206,7 @@ func NewClient(options ClientOptions) (*Client, error) {
 		logger:         contextLogger,
 		dialer:         options.Dialer,
 		quicDialHook:   options.QUICDialHook,
+		tlsHandshake:   tlsHandshake,
 		server:         options.Server,
 		tlsConfig:      tlsConfig,
 		protocol:       protocol,
@@ -197,6 +219,7 @@ func NewClient(options ClientOptions) (*Client, error) {
 		healthCheck:    options.HealthCheck,
 		idleTimeout:    max(options.IdleTimeout, 0),
 		staleWindow:    staleWindow,
+		opening:        make(chan struct{}, 1),
 	}, nil
 }
 
@@ -235,32 +258,37 @@ func (c *Client) Check(ctx context.Context) error {
 	return c.check(ctx, trace, session)
 }
 
-// Reset tears the session down; the next request opens a new one. Meant for
-// network changes: QUIC migration is off on the official endpoint.
+// Reset tears the session down, one being opened included; the next request
+// opens a new one. Meant for network changes: QUIC migration is off on the
+// official endpoint.
 func (c *Client) Reset() {
-	c.access.Lock()
-	session := c.session
-	c.session = nil
-	c.access.Unlock()
-	if session != nil {
-		session.close()
-	}
+	c.drop(false)
 }
 
 func (c *Client) Close() error {
+	c.drop(true)
+	return nil
+}
+
+func (c *Client) drop(closed bool) {
 	c.access.Lock()
-	c.closed = true
+	if closed {
+		c.closed = true
+	}
 	session := c.session
 	c.session = nil
+	if c.dial != nil {
+		c.dial.cancel()
+		c.dial = nil
+	}
 	c.access.Unlock()
 	if session != nil {
 		session.close()
 	}
-	return nil
 }
 
 func (c *Client) openStream(ctx context.Context, trace *ClientTrace, authority string, userAgent string, withBody bool) (*clientSession, *rawStream, error) {
-	session, fresh, err := c.getSession(ctx, trace)
+	session, fresh, err := c.getSessionAgain(ctx, trace)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -271,7 +299,7 @@ func (c *Client) openStream(ctx context.Context, trace *ClientTrace, authority s
 				return nil, nil, err
 			}
 			c.logger.DebugContext(ctx, "trusttunnel: health check of session to ", c.server, " failed, reconnecting: ", err)
-			session, fresh, err = c.getSession(ctx, trace)
+			session, fresh, err = c.getSessionAgain(ctx, trace)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -281,8 +309,12 @@ func (c *Client) openStream(ctx context.Context, trace *ClientTrace, authority s
 	if err == nil || fresh || ctx.Err() != nil || !retryable(err) {
 		return session, stream, err
 	}
-	c.logger.DebugContext(ctx, "trusttunnel: CONNECT on session to ", c.server, " failed, reconnecting: ", err)
-	session, _, err = c.getSession(ctx, trace)
+	if session.survives(err) {
+		c.logger.DebugContext(ctx, "trusttunnel: server ", c.server, " reset the CONNECT stream, repeating it on the same session: ", err)
+	} else {
+		c.logger.DebugContext(ctx, "trusttunnel: CONNECT on session to ", c.server, " failed, reconnecting: ", err)
+	}
+	session, _, err = c.getSessionAgain(ctx, trace)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -290,22 +322,21 @@ func (c *Client) openStream(ctx context.Context, trace *ClientTrace, authority s
 	return session, stream, err
 }
 
-// roundTrip sends one CONNECT on the session and checks the answer. A transport
-// failure or an authentication refusal tears the session down; a CONNECT that
-// may land on a stale session is bounded by staleConnectBudget.
+// roundTrip sends one CONNECT on the session and checks the answer. A failure of
+// the session's transport or an authentication refusal tears the session down;
+// a reset of this stream alone does not. The time a server takes to answer says
+// nothing about the session, it may be dialing a slow destination: a session
+// that may be stale is judged by probeStale, whose teardown fails the CONNECT.
 func (c *Client) roundTrip(ctx context.Context, trace *ClientTrace, session *clientSession, authority string, userAgent string, withBody bool, mayBeStale bool) (_ *rawStream, err error) {
 	var status int
 	done := trace.connect(ctx, authority)
 	defer func() { done(status, err) }()
-	attemptCtx := ctx
-	if mayBeStale && session.silentFor() > c.staleWindow {
-		var cancel context.CancelFunc
-		attemptCtx, cancel = context.WithTimeout(ctx, staleConnectBudget)
-		defer cancel()
+	if mayBeStale {
+		c.probeStale(session)
 	}
-	stream, err := session.conn.roundTrip(attemptCtx, authority, c.requestHeader(userAgent), withBody)
+	stream, err := session.conn.roundTrip(ctx, authority, c.requestHeader(userAgent), withBody)
 	if err != nil {
-		if ctx.Err() == nil {
+		if ctx.Err() == nil && !session.survives(err) {
 			c.teardown(session)
 		}
 		if IsAuthenticationRequired(err) {
@@ -330,15 +361,49 @@ func (c *Client) roundTrip(ctx context.Context, trace *ClientTrace, session *cli
 	return stream, nil
 }
 
+// probeStale checks a session that has been silent for longer than the stale
+// window with a _check next to the CONNECT that found it so, and tears it down
+// when nothing comes back within staleProbeBudget. The server answers _check
+// without dialing anything. The probe belongs to the session, not to the caller:
+// one runs at a time and it outlives the caller's context.
+func (c *Client) probeStale(session *clientSession) {
+	if session.silentFor() <= c.staleWindow || !session.probing.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer session.probing.Store(false)
+		ctx, cancel := context.WithTimeout(session.ctx, staleProbeBudget)
+		defer cancel()
+		sentAt := time.Now()
+		stream, err := session.conn.roundTrip(ctx, AuthorityCheck, c.requestHeader(c.userAgentCheck), false)
+		if err == nil {
+			stream.close()
+			session.markReceived()
+			return
+		}
+		if session.survives(err) || session.receivedSince(sentAt) && !IsAuthenticationRequired(err) {
+			return
+		}
+		c.logger.DebugContext(c.ctx, "trusttunnel: session to ", c.server, " is dead, closing: ", err)
+		c.teardown(session)
+	}()
+}
+
 func (c *Client) check(ctx context.Context, trace *ClientTrace, session *clientSession) (err error) {
 	var status int
 	done := trace.connect(ctx, AuthorityCheck)
 	defer func() { done(status, err) }()
 	checkCtx, cancel := context.WithTimeout(ctx, healthCheckTimeout)
 	defer cancel()
-	session.checked.Store(time.Now().UnixNano())
+	sentAt := time.Now()
+	session.checked.Store(sentAt.UnixNano())
 	stream, err := session.conn.roundTrip(checkCtx, AuthorityCheck, c.requestHeader(c.userAgentCheck), false)
 	if err != nil {
+		if checkCtx.Err() != nil && ctx.Err() == nil && session.receivedSince(sentAt) {
+			// Data on another stream proves the session alive; only the answer
+			// to the check is late.
+			return nil
+		}
 		if ctx.Err() == nil {
 			c.teardown(session)
 		}
@@ -374,44 +439,111 @@ func retryable(err error) bool {
 // getSession returns the live session, opening one when there is none. fresh
 // reports that the session was opened by this call.
 func (c *Client) getSession(ctx context.Context, trace *ClientTrace) (*clientSession, bool, error) {
+	session, err := c.liveSession(ctx, trace)
+	if session != nil || err != nil {
+		return session, false, err
+	}
+	select {
+	case c.opening <- struct{}{}:
+		defer func() { <-c.opening }()
+	case <-ctx.Done():
+		return nil, false, E.Cause(ctx.Err(), "trusttunnel: wait for session to ", c.server)
+	}
+	// Another caller may have opened it meanwhile.
+	session, err = c.liveSession(ctx, trace)
+	if session != nil || err != nil {
+		return session, false, err
+	}
+	session, err = c.openSession(ctx, trace)
+	return session, true, err
+}
+
+// getSessionAgain is getSession that opens the session once more when a reset
+// interrupted the opening: the dial belongs to the network that is gone, the
+// caller does not.
+func (c *Client) getSessionAgain(ctx context.Context, trace *ClientTrace) (*clientSession, bool, error) {
+	session, fresh, err := c.getSession(ctx, trace)
+	if errors.Is(err, errSessionInterrupted) && ctx.Err() == nil {
+		return c.getSession(ctx, trace)
+	}
+	return session, fresh, err
+}
+
+// liveSession returns the current session, or nil when a new one is needed.
+func (c *Client) liveSession(ctx context.Context, trace *ClientTrace) (*clientSession, error) {
 	c.access.Lock()
-	defer c.access.Unlock()
 	if c.closed {
-		return nil, false, net.ErrClosed
+		c.access.Unlock()
+		return nil, net.ErrClosed
 	}
-	if session := c.session; session != nil {
-		if session.conn.alive() {
-			session.markActivity()
-			trace.sessionReused(ctx, c.protocol, c.server, session.opened)
-			return session, false, nil
-		}
-		c.session = nil
-		session.close()
-		c.logger.DebugContext(ctx, "trusttunnel: session to ", c.server, " is closed")
+	session := c.session
+	if session == nil {
+		c.access.Unlock()
+		return nil, nil
 	}
+	if session.conn.alive() {
+		session.markActivity()
+		c.access.Unlock()
+		trace.sessionReused(ctx, c.protocol, c.server, session.opened)
+		return session, nil
+	}
+	c.session = nil
+	c.access.Unlock()
+	session.close()
+	c.logger.DebugContext(ctx, "trusttunnel: session to ", c.server, " is closed")
+	return nil, nil
+}
+
+// openSession opens a session; the caller holds opening.
+func (c *Client) openSession(ctx context.Context, trace *ClientTrace) (*clientSession, error) {
+	openCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	dial := &sessionDial{cancel: cancel}
+	c.access.Lock()
+	if c.closed {
+		c.access.Unlock()
+		return nil, net.ErrClosed
+	}
+	c.dial = dial
+	c.access.Unlock()
 	c.logger.DebugContext(ctx, "trusttunnel: opening ", c.protocol, " session to ", c.server)
 	var (
 		conn sessionConn
 		err  error
 	)
-	dialCtx, done := trace.sessionOpen(ctx, c.protocol, c.server)
+	dialCtx, done := trace.sessionOpen(openCtx, c.protocol, c.server)
 	switch c.protocol {
 	case ProtocolHTTP3:
 		conn, err = c.connectQUIC(dialCtx)
 	default:
 		conn, err = c.connectHTTP2(dialCtx)
 	}
+	c.access.Lock()
+	interrupted := c.dial != dial
+	var session *clientSession
+	if !interrupted {
+		c.dial = nil
+		if err == nil {
+			session = newClientSession(c.ctx, conn)
+			c.session = session
+		}
+	}
+	c.access.Unlock()
+	if interrupted {
+		if err == nil {
+			conn.close()
+		}
+		err = errSessionInterrupted
+	}
 	done(err)
 	if err != nil {
-		return nil, false, E.Cause(err, "trusttunnel: open session to ", c.server)
+		return nil, E.Cause(err, "trusttunnel: open session to ", c.server)
 	}
-	session := newClientSession(c.ctx, conn)
-	c.session = session
 	if c.idleTimeout > 0 {
 		go c.idleWatcher(session)
 	}
 	c.logger.DebugContext(ctx, "trusttunnel: ", c.protocol, " session to ", c.server, " opened")
-	return session, true, nil
+	return session, nil
 }
 
 func (c *Client) teardown(session *clientSession) {
@@ -485,6 +617,7 @@ type clientSession struct {
 	received  atomic.Int64
 	checked   atomic.Int64
 	streams   atomic.Int64
+	probing   atomic.Bool
 	opened    time.Time
 	closeOnce sync.Once
 }
@@ -515,6 +648,17 @@ func (s *clientSession) markReceived() {
 // received or a request answered.
 func (s *clientSession) silentFor() time.Duration {
 	return time.Duration(time.Now().UnixNano() - s.received.Load())
+}
+
+// receivedSince reports whether the server proved the session alive after t.
+func (s *clientSession) receivedSince(t time.Time) bool {
+	return s.received.Load() > t.UnixNano()
+}
+
+// survives reports whether err ended one stream and left the session usable. An
+// authentication refusal never does, in whatever form it came.
+func (s *clientSession) survives(err error) bool {
+	return !IsAuthenticationRequired(err) && isStreamReset(err) && s.conn.alive()
 }
 
 // checkDue reports whether a health check may be sent: the session has been

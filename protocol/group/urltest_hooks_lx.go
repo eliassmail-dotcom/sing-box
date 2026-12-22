@@ -6,8 +6,8 @@ package group
 // one-line call (or a three-line "if handled") at each injection point; the
 // logic behind those calls lives here and in the files of the specs:
 // SPEC 019/138 round_robin (urltest_pool_lx.go, urltest_balance_lx.go, urltest_rr_*_lx.go),
-// SPEC 020 probe gating, 050 cancellation, SPEC 054 penalties
-// (urltest_penalty_lx.go), SPEC 073 chain, SPEC 116 failover (urltest_failover_lx.go),
+// SPEC 020 probe gating, 050 cancellation, SPEC 168 penalties and the second
+// attempt (urltest_penalty_lx.go), the urgent switch (urltest_urgent_lx.go), SPEC 073 chain, SPEC 116 hold (urltest_hold_lx.go),
 // SPEC 125 tick (urltest_tick_lx.go), SPEC 139 guarded selection (urltest_selected_lx.go).
 
 import (
@@ -46,6 +46,9 @@ type lxURLTest struct {
 	passiveGuard               *lxPassiveGuard
 	priorityOutbounds          map[string]bool
 	secondaryPriorityOutbounds map[string]bool
+	// networkSignals counts the network change signals, those before the start of
+	// the group too: the counts of all groups of the core agree (N1).
+	networkSignals atomic.Uint64
 }
 
 // lxURLTestGroup is the lx state of URLTestGroup, embedded by value for the same reason.
@@ -202,9 +205,10 @@ func (s *URLTest) startLx(group *URLTestGroup) {
 	group.jitterWeight = s.jitterWeight
 	group.passiveGuard = s.passiveGuard
 	group.priorityOutbounds, group.secondaryPriorityOutbounds = s.priorityOutbounds, s.secondaryPriorityOutbounds
-	group.policy = s.newModePolicy(group) // SPEC 168 — the mode of the group
-	s.rrStart(group)                      // SPEC 019, SPEC 138 — the pool and its self-heal
-	s.warnOrderedUDP(group)               // SPEC 168 — a failover member that cannot open UDP
+	group.policy = s.newModePolicy(group)        // SPEC 168 — the mode of the group
+	group.runs.signals = s.networkSignals.Load() // SPEC 168, N1 — the signals before the start
+	s.rrStart(group)                             // SPEC 019, SPEC 138 — the pool and its self-heal
+	s.warnOrderedUDP(group)                      // SPEC 168 — a failover member that cannot open UDP
 }
 
 // selectedNowLx is the node Selected reports before the upstream Select fallback:
@@ -308,7 +312,8 @@ func (g *URLTestGroup) probeGatedLx() bool {
 //   - SPEC 125 — a quiet pause after a long tick run;
 //   - SPEC 019 v2 — round_robin uses a lazy, pool-bounded health-check that tests no
 //     more nodes than needed;
-//   - SPEC 116 — failover probes only the held nodes; a failure escalates to a full run.
+//   - SPEC 116 — the hold probes only the held nodes; a failure escalates to a full run;
+//   - SPEC 168 — failover probes the selected member and those above it.
 func (g *URLTestGroup) urlTestLx(ctx context.Context, force bool) (map[string]uint16, bool) {
 	if force {
 		return g.pol().forcedRun(ctx)
@@ -353,7 +358,7 @@ func (g *URLTestGroup) testNodes(ctx context.Context, outbounds []adapter.Outbou
 	// B105: scope early-switch evidence to this batch, not a nested run.
 	urgent := g.newYCUrgentBatch(outbounds)
 	ctx = withYCUrgentBatch(ctx, urgent)
-	batch := g.rrBatchBegin(outbounds)
+	batch := g.rrBatchBegin(ctx, outbounds)
 	defer g.rrBatchEnd(batch)
 	ctx = withProbeAlive(ctx, g.probeHook(batch))
 	ctx = withProbeFailed(ctx, g.probeFailedHook(batch))

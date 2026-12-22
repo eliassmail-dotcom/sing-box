@@ -7,12 +7,24 @@
 | Field | Value |
 |------|----------|
 | Type | F (feature) — the state of a WG/AWG endpoint and of each of its peers via the unary request `GetWireGuardStatus(tag)` |
-| Status | D — in releases since `v1.14.2-lx.12`, per-session status since `v1.14.4-lx.27`; units, a live unit on a pair of endpoints and a stand on two binaries are green; not checked on a device (LxBox, launcher) |
+| Status | D (done) — in releases since `v1.14.2-lx.12`, per-session status since `v1.14.4-lx.27`; units, a live unit on a pair of endpoints and a stand on two binaries are green; not checked on a device (LxBox, launcher) |
 | Build tag | the core (`adapter`, `transport/wireguard`, `protocol/wireguard`) — no tag, does nothing without a call; RPC, libbox call and CLI — `with_lx_command`; the live unit — `with_gvisor` |
 | Related | [FEATURE 006](../../FEATURES/006-OBSERVABILITY/FEATURE.md), [FEATURE 008](../../FEATURES/008-ENERGY/FEATURE.md) (sleep and the toggle), [097](../097-LAZY_WG_DEVICE_BUILD/SPEC.md) (`endpointState`), [106](../106-WG_ENDPOINT_TOGGLE/SPEC.md) (toggle, `disabled`), [020](../020-MULTI_WG_IDLE_BUFFER_HEAT/SPEC.md) (idle suspend), [071](../071-WG_BIND_DIAL_PAUSE_DEADLOCK/SPEC.md) (network pause), [115](../115-TAILSCALE_PEER_PATH_STATUS/SPEC.md) (the same pattern for Tailscale) |
 | Consolidated from | [114](HISTORY.md#task-114) (2026-10), [145](HISTORY.md#task-145) (2026-11) |
 
 This consolidated task collects everything done on WG/AWG peer status: the `GetWireGuardStatus` call itself ([114](HISTORY.md#task-114)) and per-session status after disable, sleep and network pause ([145](HISTORY.md#task-145), changes the contract of 114 §2.1–2.3). New changes in this area go here too: new behavior is an edit of this SPEC.md plus a record in [HISTORY.md](HISTORY.md), not a new number (owner's decision 2026-12-08).
+
+## Contents
+
+- [1. What the core does](#1-what-the-core-does)
+- [2. Peer session](#2-peer-session)
+- [3. RPC contract](#3-rpc-contract)
+- [4. How it works](#4-how-it-works)
+- [5. For consumers](#5-for-consumers)
+- [6. Limits](#6-limits)
+- [7. How it was verified](#7-how-it-was-verified)
+- [8. Conflict zone on sync](#8-conflict-zone-on-sync)
+- [9. Open](#9-open)
 
 ## 1. What the core does
 
@@ -100,13 +112,13 @@ Config order, stable between polls. The UAPI dump goes through a map, and the co
 
 ### 3.7. CLI
 
-`sing-box api peers [tag]` (`--url` or `BOX_API_URL`, `--secret` or `BOX_API_SECRET`). Columns: `ENDPOINT STATE PEER ADDRESS HANDSHAKE RX (TOTAL) TX (TOTAL)` — session bytes, with the device total in parentheses. Without a tag the command walks all nodes for which `GetOutbounds` shows a non-empty `endpointState` and calls `GetWireGuardStatus` for each. The key in `PEER` is shortened as in the wireguard-go logs (base64 characters 0–3 and 39–42, `fIrJ…Gmz4`). No handshake — `never`. An endpoint without a device — a row with `-` in the peer column. A gRPC error for any tag aborts the command.
+`sing-box api peers [tag]` (`--url` or `BOX_API_URL`, `--secret` or `BOX_API_SECRET`). Columns: `ENDPOINT STATE PEER ADDRESS HANDSHAKE RX (TOTAL) TX (TOTAL)` — session bytes, with the device total in parentheses. Without a tag the command walks the nodes `GetOutbounds` lists with the type `wireguard` (WG and AWG; a Tailscale endpoint has an `endpointState` too, but no WG peers) and calls `GetWireGuardStatus` for each. The key in `PEER` is shortened as in the wireguard-go logs (base64 characters 0–3 and 39–42, `fIrJ…Gmz4`). No handshake — `never`. An endpoint without a device — a row with `-` in the peer column. A gRPC error for any tag aborts the command.
 
 ## 4. How it works
 
 - The source is `device.IpcGet()`; the wireguard-go submodule and the amnezia code are not changed, the change is in our `transport/wireguard` layer.
-- `transport/wireguard/peer_status_lx.go`: `PeerStatuses()` reads the dump under `pauseOpAccess` (the same mutex `Close` and `Teardown` use to release the device), parses the peer blocks, applies the session and re-sorts by the config. Device-level lines (`private_key`, AWG knobs) come before the first `public_key` and are not read, `preshared_key` is skipped: secrets do not leak out.
-- `transport/wireguard/peer_session_lx.go`: the `down` flag and the snapshot (start moment, rx/tx per peer key). `markSessionDown` — after `Down` of a live device, `markSessionUp` — before `Up`, `resetSession` — in `Teardown`; `applySession` rewrites the parsed dump into the session view. The calls are marked `// lx: SPEC 145` in `endpoint.go`: `Suspend`, `Resume`, `Teardown`, both branches of `applyPauseEvent` ([145 §3](HISTORY.md#task-145)).
+- `transport/wireguard/peer_status_lx.go`: `PeerStatuses()` reads the dump under `stateAccess` (the same mutex `Close` and `Teardown` use to release the device), parses the peer blocks, applies the session and re-sorts by the config. Device-level lines (`private_key`, AWG knobs) come before the first `public_key` and are not read, `preshared_key` is skipped: secrets do not leak out.
+- `transport/wireguard/peer_session_lx.go`: the `down` flag and the snapshot (start moment, rx/tx per peer key). `markSessionDown` — after `Down` of a live device, `markSessionUp` — before `Up`, `resetSession` — in `Teardown`; `applySession` rewrites the parsed dump into the session view. The calls are marked `// lx: SPEC 145` in `endpoint_suspended_lx.go`, `endpoint_lazy_lx.go` and `endpoint.go`: `Suspend`, `Resume`, `Teardown`, both branches of `updateNetworkPause` ([145 §3](HISTORY.md#task-145)).
 - `protocol/wireguard/peer_status_lx.go`: returns nil during `building` (while building, the transport writes `device` without a mutex), otherwise delegates to the transport.
 - `adapter/peer_status_lx.go`: the `PeerStatus` type and the `PeerStatusReporter` interface.
 - `daemon/started_service_wireguard_lx.go` — the handler and conversion; `_stub.go` — `Unimplemented` without the tag.
@@ -155,7 +167,7 @@ Who consumes it: LxBox (libbox), the launcher and any `lxd` client (gRPC), the s
 ## 8. Conflict zone on sync
 
 - `daemon/started_service.proto` and `started_service.pb.go` — if upstream appends messages to the end of the proto or takes number 7 in `GroupItem`; on conflict, regenerate (roll back protogen noise in other `pb.go` files and in gvisor).
-- `transport/wireguard/endpoint.go` — the `// lx: SPEC 145` calls in `Suspend`/`Resume`/`Teardown`/`applyPauseEvent`; if upstream rearranges device bring-up and shutdown, check that every `Down` of a live device and every following `Up` still go through `markSessionDown`/`markSessionUp`.
+- `transport/wireguard/endpoint.go`, `endpoint_suspended_lx.go`, `endpoint_lazy_lx.go` — the `// lx: SPEC 145` calls in `Suspend`/`Resume`/`Teardown`/`updateNetworkPause`; if upstream rearranges device bring-up and shutdown, check that every `Down` of a live device and every following `Up` still go through `markSessionDown`/`markSessionUp`.
 
 ## 9. Open
 

@@ -12,13 +12,11 @@ import (
 	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/pem"
-	"errors"
-	"io/fs"
 	"math/big"
-	"os"
 	"path/filepath"
 	"time"
 
+	"github.com/sagernet/sing-box/log"
 	E "github.com/sagernet/sing/common/exceptions"
 )
 
@@ -84,39 +82,85 @@ func generateIdentity(commonName string, timeNow time.Time) (*identity, error) {
 // loadOrCreateServerIdentity reads the server identity from the state dir, or
 // creates and persists it on first boot. The fingerprint is stable across
 // restarts — the property the invite string relies on — so a new identity is
-// generated ONLY when the cert is genuinely absent: a transient IO failure
-// must fail the boot, not silently mint a new fingerprint and void every pin
-// the launchers hold.
+// generated ONLY when there is none that a client could have pinned: a
+// transient IO failure must fail the boot, not silently mint a new fingerprint
+// and void every pin the launchers hold.
+//
+// A broken pair — one file missing or empty, or a key that is not the
+// certificate's — is what a first start cut short leaves behind, the latter
+// when the start that repairs half a pair is cut short too. With no client
+// enrolled nobody holds the fingerprint, and a new pair is made; with clients
+// enrolled the boot fails.
 func loadOrCreateServerIdentity(dir string, timeNow time.Time) (*identity, error) {
+	stateStore := &store{dir: dir}
 	certPath := filepath.Join(dir, "server_cert.pem")
 	keyPath := filepath.Join(dir, "server_key.pem")
-	certPEM, err := os.ReadFile(certPath)
-	if err == nil {
-		keyPEM, keyErr := os.ReadFile(keyPath)
-		if keyErr != nil {
-			return nil, E.Cause(keyErr, "read server key")
-		}
-		return identityFromPEM(certPEM, keyPEM)
-	}
-	if !errors.Is(err, fs.ErrNotExist) {
+	certPEM, certExists, err := readOptional(certPath)
+	if err != nil {
 		return nil, E.Cause(err, "read server cert")
 	}
-	if _, keyErr := os.Stat(keyPath); keyErr == nil {
-		// A key without its cert is a half-broken identity; regenerating would
-		// change the fingerprint behind the operator's back.
-		return nil, E.New("server key exists but server cert is missing — restore ", certPath, " or delete ", keyPath, " to mint a new identity")
+	keyPEM, keyExists, err := readOptional(keyPath)
+	if err != nil {
+		return nil, E.Cause(err, "read server key")
+	}
+	damage := ""
+	switch {
+	case certPEM != "" && keyPEM != "":
+		loaded, err := identityFromPEM([]byte(certPEM), []byte(keyPEM))
+		if err == nil || !keyOfAnotherCert([]byte(certPEM), []byte(keyPEM)) {
+			return loaded, err
+		}
+		damage = keyPath + " is not the key of " + certPath
+	case certPEM != "":
+		damage = keyPath + " is missing or empty"
+	case certExists || keyExists:
+		damage = certPath + " is missing or empty"
+	}
+	if damage != "" {
+		enrolled, err := stateStore.LoadClients()
+		if err != nil {
+			return nil, E.Cause(err, "server identity: ", damage)
+		}
+		if len(enrolled) > 0 {
+			return nil, E.New("server identity: ", damage, ", and the enrolled clients pin this identity — restore the file, or delete ", certPath, " and ", keyPath, " to mint a new identity and pair the clients again")
+		}
+		log.Warn("lxd: server identity: ", damage, "; no client is enrolled, making a new pair")
 	}
 	created, err := generateIdentity("sing-box-lxd", timeNow)
 	if err != nil {
 		return nil, E.Cause(err, "generate server identity")
 	}
-	if err = os.WriteFile(keyPath, created.keyPEM, 0o600); err != nil {
+	if err = stateStore.writeAtomic(keyPath, created.keyPEM); err != nil {
 		return nil, E.Cause(err, "persist server key")
 	}
-	if err = os.WriteFile(certPath, created.certPEM, 0o644); err != nil {
+	if err = stateStore.writeAtomic(certPath, created.certPEM); err != nil {
 		return nil, E.Cause(err, "persist server cert")
 	}
 	return created, nil
+}
+
+// keyOfAnotherCert reports a certificate and a key that both read well and do
+// not belong together. A file that does not parse is something else, and is
+// left for the operator to look at.
+func keyOfAnotherCert(certPEM, keyPEM []byte) bool {
+	certDER, err := decodeCertPEM(certPEM)
+	if err != nil {
+		return false
+	}
+	cert, err := x509.ParseCertificate(certDER)
+	if err != nil {
+		return false
+	}
+	block, _ := pem.Decode(keyPEM)
+	if block == nil {
+		return false
+	}
+	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err != nil {
+		return false
+	}
+	key, isECDSA := parsed.(*ecdsa.PrivateKey)
+	return isECDSA && !key.PublicKey.Equal(cert.PublicKey)
 }
 
 func identityFromPEM(certPEM, keyPEM []byte) (*identity, error) {

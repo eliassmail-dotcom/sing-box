@@ -74,6 +74,7 @@ func TestBreakerTripsAndEvicts(t *testing.T) {
 	if cause := client.evictCause(); cause != "failing" {
 		t.Fatalf("evictCause after threshold = %q, want failing", cause)
 	}
+	newXmuxRelease(client).release()
 	manager.resetBackoff() // isolate eviction from the backoff gate
 	replacement, _ := manager.get()
 	if replacement == client {
@@ -128,9 +129,9 @@ func TestBackoffDoublesAndCaps(t *testing.T) {
 	}
 }
 
-// TestBackoffGatesOnlyEmptyPool: inside the window an empty pool yields
+// TestBackoffGatesOpeningOnly: inside the window an empty pool yields
 // (nil, wait); a pool with a live connection hands it out without waiting.
-func TestBackoffGatesOnlyEmptyPool(t *testing.T) {
+func TestBackoffGatesOpeningOnly(t *testing.T) {
 	base := time.Now()
 	savedNow := timeNow
 	timeNow = func() time.Time { return base }
@@ -316,12 +317,6 @@ func TestReadAfterLocalCloseIsErrClosed(t *testing.T) {
 		{"stream", func(reader io.ReadCloser) net.Conn {
 			uploadReader, uploadWriter := io.Pipe()
 			conn := newStreamConn(uploadReader, uploadWriter, serverAddr, nil)
-			conn.setupReader(reader, nil)
-			return conn
-		}},
-		{"split", func(reader io.ReadCloser) net.Conn {
-			uploadReader, uploadWriter := io.Pipe()
-			conn := newSplitConn(uploadReader, uploadWriter, serverAddr, nil)
 			conn.setupReader(reader, nil)
 			return conn
 		}},

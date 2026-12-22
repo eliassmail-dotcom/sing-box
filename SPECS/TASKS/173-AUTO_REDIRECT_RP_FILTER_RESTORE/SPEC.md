@@ -1,4 +1,4 @@
-# SPEC 173 — rp_filter stays off after auto_redirect stops
+# SPEC: 173 — AUTO_REDIRECT_RP_FILTER_RESTORE
 
 > 🌐 Русская версия: **[SPEC.ru.md](SPEC.ru.md)**.
 
@@ -7,18 +7,18 @@
 | Field | Value |
 |------|----------|
 | Type | B (bug) — upstream: sing-tun zeroes `rp_filter` and does not restore it |
-| Status | I (implemented) — verified in a network namespace on an ubuntu runner; not run on a router |
+| Status | I (implemented) — released in `v1.14.7-lx.46`; verified in a network namespace on an ubuntu runner; not run on a router |
 | Touches | Linux with `auto_redirect` (OpenWrt routers through the launcher, Linux desktop), tags `v1.14.6-lx.41` … `v1.14.7-lx.45`; fixed in `v1.14.7-lx.46`. Android and macOS — no |
-| Decision | owner 2026-12-02: take it into lx.47; it went in earlier, in lx.46 (sing-tun `a7cbc75`). Owner 2026-12-09: the change of values is written to the log (§Contract, item 5), in builds newer than `v1.14.8-lx.52`; we do not restore after an emergency stop |
+| Decision | owner 2026-12-02: take it into lx.47; it went in earlier, in lx.46 (sing-tun `a7cbc75`). Owner 2026-12-09: the change of values is written to the log (§Contract, item 5), shipped in `v1.14.8-lx.53`; we do not restore after an emergency stop |
 
 ## Problem
 
 When a tun with `auto_redirect` starts, sing-tun writes `rp_filter=0` into all entries of
 `/proc/sys/net/ipv4/conf`: `all`, `default`, `lo` and every interface. After
-sing-box stops, the values are not restored, and the reverse path check on the
-machine is off until reboot. On OpenWrt `all` and `default` are 1 by default,
-so after the core stops the router silently loses its protection against source
-address spoofing.
+sing-box stops, the values were not restored, and the reverse path check on the
+machine stayed off until reboot. On OpenWrt `all` and `default` are 1 by default,
+so after the core stops the router lost its protection against source address
+spoofing with no message in the log.
 
 ## Where the defect is
 
@@ -35,7 +35,8 @@ address spoofing.
 ## Contract
 
 1. Before zeroing, the nonzero `rp_filter` values of all `conf` entries are
-   remembered.
+   remembered, except the own TUN: sing-tun itself sets its value, and the key
+   disappears together with the interface.
 2. When the last auto-redirect in this network namespace is closed (a shared
    registry per process, keyed by `NetNs`), the values are restored.
 3. A key is restored only if it still holds `0`: one changed by someone while
@@ -47,7 +48,7 @@ address spoofing.
    - before writing `0`, if there is something to remember:
      `auto_redirect: setting rp_filter to 0 (was: all=1, default=1, eth0=2)` —
      the keys that this start remembered, and their values;
-   - if nothing is remembered in the network namespace (all keys are already `0`):
+   - if nothing is remembered in the network namespace (all keys except the own TUN are already `0`):
      `auto_redirect: rp_filter is already 0 everywhere, nothing to restore on stop`.
      This is the trace of an emergency stop of a previous run, or of a machine without
      a reverse path check. A second auto-redirect of the same process in the same
@@ -86,8 +87,8 @@ flagged by the upstream code right away with the warning `write /proc/sys/…`.
 
 Upstream starts restoring `rp_filter` when auto-redirect closes or
 stops zeroing it. On the sing-tun merge check `enableForwarding` and
-`Close` in `redirect_linux.go`. The `lx-1.15` line: its sing-tun does not have the line yet,
-carry the change over together with the sync that brings it.
+`Close` in `redirect_linux.go`. The `lx-1.15` line has the same zeroing and
+the same change of ours, with the same removal condition.
 
 ## Acceptance
 
@@ -106,7 +107,7 @@ option, two auto-redirects in one process.
 The log lines (item 5) are verified by the `TestRPFilterLog*` tests in
 `redirect_rpfilter_linux_test.go` of the fork: a directory in a temporary folder
 instead of `/proc/sys/net/ipv4/conf`, the texts of the lines are compared verbatim —
-save and restore, all zeros, a second owner, a changed and a
+save and restore, all zeros, the own TUN, a second owner, a changed and a
 vanished key, a rejected write. The tests run in `lx-ci` (Linux) and
 were run on NanoPi. With a real `/proc` and a running `auto_redirect`
 the lines were not captured live.

@@ -69,7 +69,7 @@ func TestB50RRMultiRoundPhysicalCapAndFreeze(t *testing.T) {
 		if active() > rrQueueCap || q.inFlight() > rrQueueCap {
 			t.Fatalf("physical cap violated: active=%d reserved=%d", active(), q.inFlight())
 		}
-		time.Sleep(5*time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
 	f.s.balancer.heal.freeze()
 	waitLong(t, func() bool { return !f.s.balancer.heal.roundBusy() && q.inFlight() == 0 }, 3*time.Second)
@@ -117,7 +117,7 @@ func TestB50RRMultiIdenticalFlightsOnly(t *testing.T) {
 			if !got.answered {
 				t.Fatalf("flight failed: %+v", got)
 			}
-		case <-time.After(3*time.Second):
+		case <-time.After(3 * time.Second):
 			t.Fatal("flight did not complete")
 		}
 	}
@@ -149,7 +149,7 @@ func TestB50RRMultiWaitCancellationAndLifeFreeze(t *testing.T) {
 		if !got.cancelled() || got.answered {
 			t.Fatalf("queue withdrawal is not a no-answer verdict: %+v", got)
 		}
-	case <-time.After(3*time.Second):
+	case <-time.After(3 * time.Second):
 		t.Fatal("withdrawal did not finish")
 	}
 	track := f.s.balancer.trackOf("n")
@@ -168,7 +168,7 @@ func TestB50RRMultiCancellationHoldsPhysicalPlaces(t *testing.T) {
 	f := newHealFixture(t, []string{"n"}, []string{"n"}, 0)
 	f.g.links = rrMultiLinks(f)
 	// The fake dial deliberately ignores cancellation during this sleep.
-	f.nodes["n"].slow = 600*time.Millisecond
+	f.nodes["n"].slow = 600 * time.Millisecond
 	q := f.g.rrQueue()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -181,7 +181,7 @@ func TestB50RRMultiCancellationHoldsPhysicalPlaces(t *testing.T) {
 		if !got.cancelled() {
 			t.Fatalf("cancelled flight: %+v", got)
 		}
-	case <-time.After(3*time.Second):
+	case <-time.After(3 * time.Second):
 		t.Fatal("waiter failed to cancel")
 	}
 	if q.inFlight() != 3 {

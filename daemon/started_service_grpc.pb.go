@@ -88,7 +88,7 @@ const (
 type StartedServiceClient interface {
 	GetVersion(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*Version, error)
 	SubscribeServiceStatus(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (grpc.ServerStreamingClient[ServiceStatus], error)
-	SubscribeLog(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (grpc.ServerStreamingClient[Log], error)
+	SubscribeLog(ctx context.Context, in *SubscribeLogRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[Log], error)
 	GetDefaultLogLevel(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*DefaultLogLevel, error)
 	ClearLogs(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	SubscribeStatus(ctx context.Context, in *SubscribeStatusRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[Status], error)
@@ -201,13 +201,13 @@ func (c *startedServiceClient) SubscribeServiceStatus(ctx context.Context, in *e
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type StartedService_SubscribeServiceStatusClient = grpc.ServerStreamingClient[ServiceStatus]
 
-func (c *startedServiceClient) SubscribeLog(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (grpc.ServerStreamingClient[Log], error) {
+func (c *startedServiceClient) SubscribeLog(ctx context.Context, in *SubscribeLogRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[Log], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	stream, err := c.cc.NewStream(ctx, &StartedService_ServiceDesc.Streams[1], StartedService_SubscribeLog_FullMethodName, cOpts...)
 	if err != nil {
 		return nil, err
 	}
-	x := &grpc.GenericClientStream[emptypb.Empty, Log]{ClientStream: stream}
+	x := &grpc.GenericClientStream[SubscribeLogRequest, Log]{ClientStream: stream}
 	if err := x.ClientStream.SendMsg(in); err != nil {
 		return nil, err
 	}
@@ -1008,7 +1008,7 @@ func (c *startedServiceClient) ClearDNSCache(ctx context.Context, in *emptypb.Em
 type StartedServiceServer interface {
 	GetVersion(context.Context, *emptypb.Empty) (*Version, error)
 	SubscribeServiceStatus(*emptypb.Empty, grpc.ServerStreamingServer[ServiceStatus]) error
-	SubscribeLog(*emptypb.Empty, grpc.ServerStreamingServer[Log]) error
+	SubscribeLog(*SubscribeLogRequest, grpc.ServerStreamingServer[Log]) error
 	GetDefaultLogLevel(context.Context, *emptypb.Empty) (*DefaultLogLevel, error)
 	ClearLogs(context.Context, *emptypb.Empty) (*emptypb.Empty, error)
 	SubscribeStatus(*SubscribeStatusRequest, grpc.ServerStreamingServer[Status]) error
@@ -1093,263 +1093,263 @@ type StartedServiceServer interface {
 type UnimplementedStartedServiceServer struct{}
 
 func (UnimplementedStartedServiceServer) GetVersion(context.Context, *emptypb.Empty) (*Version, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method GetVersion not implemented")
+	return nil, status.Error(codes.Unimplemented, "method GetVersion not implemented")
 }
 
 func (UnimplementedStartedServiceServer) SubscribeServiceStatus(*emptypb.Empty, grpc.ServerStreamingServer[ServiceStatus]) error {
-	return status.Errorf(codes.Unimplemented, "method SubscribeServiceStatus not implemented")
+	return status.Error(codes.Unimplemented, "method SubscribeServiceStatus not implemented")
 }
 
-func (UnimplementedStartedServiceServer) SubscribeLog(*emptypb.Empty, grpc.ServerStreamingServer[Log]) error {
-	return status.Errorf(codes.Unimplemented, "method SubscribeLog not implemented")
+func (UnimplementedStartedServiceServer) SubscribeLog(*SubscribeLogRequest, grpc.ServerStreamingServer[Log]) error {
+	return status.Error(codes.Unimplemented, "method SubscribeLog not implemented")
 }
 
 func (UnimplementedStartedServiceServer) GetDefaultLogLevel(context.Context, *emptypb.Empty) (*DefaultLogLevel, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method GetDefaultLogLevel not implemented")
+	return nil, status.Error(codes.Unimplemented, "method GetDefaultLogLevel not implemented")
 }
 
 func (UnimplementedStartedServiceServer) ClearLogs(context.Context, *emptypb.Empty) (*emptypb.Empty, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method ClearLogs not implemented")
+	return nil, status.Error(codes.Unimplemented, "method ClearLogs not implemented")
 }
 
 func (UnimplementedStartedServiceServer) SubscribeStatus(*SubscribeStatusRequest, grpc.ServerStreamingServer[Status]) error {
-	return status.Errorf(codes.Unimplemented, "method SubscribeStatus not implemented")
+	return status.Error(codes.Unimplemented, "method SubscribeStatus not implemented")
 }
 
 func (UnimplementedStartedServiceServer) SubscribeGroups(*emptypb.Empty, grpc.ServerStreamingServer[Groups]) error {
-	return status.Errorf(codes.Unimplemented, "method SubscribeGroups not implemented")
+	return status.Error(codes.Unimplemented, "method SubscribeGroups not implemented")
 }
 
 func (UnimplementedStartedServiceServer) GetClashModeStatus(context.Context, *emptypb.Empty) (*ClashModeStatus, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method GetClashModeStatus not implemented")
+	return nil, status.Error(codes.Unimplemented, "method GetClashModeStatus not implemented")
 }
 
 func (UnimplementedStartedServiceServer) SubscribeClashMode(*emptypb.Empty, grpc.ServerStreamingServer[ClashMode]) error {
-	return status.Errorf(codes.Unimplemented, "method SubscribeClashMode not implemented")
+	return status.Error(codes.Unimplemented, "method SubscribeClashMode not implemented")
 }
 
 func (UnimplementedStartedServiceServer) SetClashMode(context.Context, *ClashMode) (*emptypb.Empty, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method SetClashMode not implemented")
+	return nil, status.Error(codes.Unimplemented, "method SetClashMode not implemented")
 }
 
 func (UnimplementedStartedServiceServer) URLTest(context.Context, *URLTestRequest) (*emptypb.Empty, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method URLTest not implemented")
+	return nil, status.Error(codes.Unimplemented, "method URLTest not implemented")
 }
 
 func (UnimplementedStartedServiceServer) SelectOutbound(context.Context, *SelectOutboundRequest) (*emptypb.Empty, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method SelectOutbound not implemented")
+	return nil, status.Error(codes.Unimplemented, "method SelectOutbound not implemented")
 }
 
 func (UnimplementedStartedServiceServer) SetGroupExpand(context.Context, *SetGroupExpandRequest) (*emptypb.Empty, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method SetGroupExpand not implemented")
+	return nil, status.Error(codes.Unimplemented, "method SetGroupExpand not implemented")
 }
 
 func (UnimplementedStartedServiceServer) SubscribeConnections(*SubscribeConnectionsRequest, grpc.ServerStreamingServer[ConnectionEvents]) error {
-	return status.Errorf(codes.Unimplemented, "method SubscribeConnections not implemented")
+	return status.Error(codes.Unimplemented, "method SubscribeConnections not implemented")
 }
 
 func (UnimplementedStartedServiceServer) CloseConnection(context.Context, *CloseConnectionRequest) (*emptypb.Empty, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method CloseConnection not implemented")
+	return nil, status.Error(codes.Unimplemented, "method CloseConnection not implemented")
 }
 
 func (UnimplementedStartedServiceServer) CloseAllConnections(context.Context, *emptypb.Empty) (*emptypb.Empty, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method CloseAllConnections not implemented")
+	return nil, status.Error(codes.Unimplemented, "method CloseAllConnections not implemented")
 }
 
 func (UnimplementedStartedServiceServer) GetDeprecatedWarnings(context.Context, *emptypb.Empty) (*DeprecatedWarnings, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method GetDeprecatedWarnings not implemented")
+	return nil, status.Error(codes.Unimplemented, "method GetDeprecatedWarnings not implemented")
 }
 
 func (UnimplementedStartedServiceServer) GetStartedAt(context.Context, *emptypb.Empty) (*StartedAt, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method GetStartedAt not implemented")
+	return nil, status.Error(codes.Unimplemented, "method GetStartedAt not implemented")
 }
 
 func (UnimplementedStartedServiceServer) SubscribeOutbounds(*emptypb.Empty, grpc.ServerStreamingServer[OutboundList]) error {
-	return status.Errorf(codes.Unimplemented, "method SubscribeOutbounds not implemented")
+	return status.Error(codes.Unimplemented, "method SubscribeOutbounds not implemented")
 }
 
 func (UnimplementedStartedServiceServer) StartNetworkQualityTest(*NetworkQualityTestRequest, grpc.ServerStreamingServer[NetworkQualityTestProgress]) error {
-	return status.Errorf(codes.Unimplemented, "method StartNetworkQualityTest not implemented")
+	return status.Error(codes.Unimplemented, "method StartNetworkQualityTest not implemented")
 }
 
 func (UnimplementedStartedServiceServer) StartSTUNTest(*STUNTestRequest, grpc.ServerStreamingServer[STUNTestProgress]) error {
-	return status.Errorf(codes.Unimplemented, "method StartSTUNTest not implemented")
+	return status.Error(codes.Unimplemented, "method StartSTUNTest not implemented")
 }
 
 func (UnimplementedStartedServiceServer) SubscribeTailscaleStatus(*emptypb.Empty, grpc.ServerStreamingServer[TailscaleStatusUpdate]) error {
-	return status.Errorf(codes.Unimplemented, "method SubscribeTailscaleStatus not implemented")
+	return status.Error(codes.Unimplemented, "method SubscribeTailscaleStatus not implemented")
 }
 
 func (UnimplementedStartedServiceServer) StartTailscalePing(*TailscalePingRequest, grpc.ServerStreamingServer[TailscalePingResponse]) error {
-	return status.Errorf(codes.Unimplemented, "method StartTailscalePing not implemented")
+	return status.Error(codes.Unimplemented, "method StartTailscalePing not implemented")
 }
 
 func (UnimplementedStartedServiceServer) SetTailscaleExitNode(context.Context, *SetTailscaleExitNodeRequest) (*emptypb.Empty, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method SetTailscaleExitNode not implemented")
+	return nil, status.Error(codes.Unimplemented, "method SetTailscaleExitNode not implemented")
 }
 
 func (UnimplementedStartedServiceServer) TailscaleLogout(context.Context, *TailscaleLogoutRequest) (*emptypb.Empty, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method TailscaleLogout not implemented")
+	return nil, status.Error(codes.Unimplemented, "method TailscaleLogout not implemented")
 }
 
 func (UnimplementedStartedServiceServer) GetTailscaleCertificate(context.Context, *TailscaleCertificateRequest) (*TailscaleCertificate, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method GetTailscaleCertificate not implemented")
+	return nil, status.Error(codes.Unimplemented, "method GetTailscaleCertificate not implemented")
 }
 
 func (UnimplementedStartedServiceServer) StartTailscaleSSHSession(grpc.BidiStreamingServer[TailscaleSSHClientMessage, TailscaleSSHServerMessage]) error {
-	return status.Errorf(codes.Unimplemented, "method StartTailscaleSSHSession not implemented")
+	return status.Error(codes.Unimplemented, "method StartTailscaleSSHSession not implemented")
 }
 
 func (UnimplementedStartedServiceServer) SubscribeTaildropInbox(*SubscribeTaildropInboxRequest, grpc.ServerStreamingServer[TaildropInbox]) error {
-	return status.Errorf(codes.Unimplemented, "method SubscribeTaildropInbox not implemented")
+	return status.Error(codes.Unimplemented, "method SubscribeTaildropInbox not implemented")
 }
 
 func (UnimplementedStartedServiceServer) MarkTaildropInboxRead(context.Context, *MarkTaildropInboxReadRequest) (*emptypb.Empty, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method MarkTaildropInboxRead not implemented")
+	return nil, status.Error(codes.Unimplemented, "method MarkTaildropInboxRead not implemented")
 }
 
 func (UnimplementedStartedServiceServer) SendTaildropFiles(grpc.BidiStreamingServer[TaildropSendClientMessage, TaildropSendServerMessage]) error {
-	return status.Errorf(codes.Unimplemented, "method SendTaildropFiles not implemented")
+	return status.Error(codes.Unimplemented, "method SendTaildropFiles not implemented")
 }
 
 func (UnimplementedStartedServiceServer) DownloadTaildropFile(*DownloadTaildropFileRequest, grpc.ServerStreamingServer[DownloadTaildropFileChunk]) error {
-	return status.Errorf(codes.Unimplemented, "method DownloadTaildropFile not implemented")
+	return status.Error(codes.Unimplemented, "method DownloadTaildropFile not implemented")
 }
 
 func (UnimplementedStartedServiceServer) DeleteTaildropFile(context.Context, *DeleteTaildropFileRequest) (*emptypb.Empty, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method DeleteTaildropFile not implemented")
+	return nil, status.Error(codes.Unimplemented, "method DeleteTaildropFile not implemented")
 }
 
 func (UnimplementedStartedServiceServer) CancelTaildropReceiving(context.Context, *CancelTaildropReceivingRequest) (*emptypb.Empty, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method CancelTaildropReceiving not implemented")
+	return nil, status.Error(codes.Unimplemented, "method CancelTaildropReceiving not implemented")
 }
 
 func (UnimplementedStartedServiceServer) ProvideUSBDevices(grpc.BidiStreamingServer[USBProviderMessage, USBServerMessage]) error {
-	return status.Errorf(codes.Unimplemented, "method ProvideUSBDevices not implemented")
+	return status.Error(codes.Unimplemented, "method ProvideUSBDevices not implemented")
 }
 
 func (UnimplementedStartedServiceServer) SubscribeUSBIPServerStatus(*emptypb.Empty, grpc.ServerStreamingServer[USBIPServerStatusUpdate]) error {
-	return status.Errorf(codes.Unimplemented, "method SubscribeUSBIPServerStatus not implemented")
+	return status.Error(codes.Unimplemented, "method SubscribeUSBIPServerStatus not implemented")
 }
 
 func (UnimplementedStartedServiceServer) SubscribeOpenConnectStatus(*emptypb.Empty, grpc.ServerStreamingServer[OpenConnectStatusUpdate]) error {
-	return status.Errorf(codes.Unimplemented, "method SubscribeOpenConnectStatus not implemented")
+	return status.Error(codes.Unimplemented, "method SubscribeOpenConnectStatus not implemented")
 }
 
 func (UnimplementedStartedServiceServer) SubmitOpenConnectAuthResponse(context.Context, *OpenConnectAuthResponseSubmission) (*emptypb.Empty, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method SubmitOpenConnectAuthResponse not implemented")
+	return nil, status.Error(codes.Unimplemented, "method SubmitOpenConnectAuthResponse not implemented")
 }
 
 func (UnimplementedStartedServiceServer) CancelOpenConnectAuthChallenge(context.Context, *OpenConnectAuthChallengeCancel) (*emptypb.Empty, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method CancelOpenConnectAuthChallenge not implemented")
+	return nil, status.Error(codes.Unimplemented, "method CancelOpenConnectAuthChallenge not implemented")
 }
 
 func (UnimplementedStartedServiceServer) SubscribeOpenVPNStatus(*emptypb.Empty, grpc.ServerStreamingServer[OpenVPNStatusUpdate]) error {
-	return status.Errorf(codes.Unimplemented, "method SubscribeOpenVPNStatus not implemented")
+	return status.Error(codes.Unimplemented, "method SubscribeOpenVPNStatus not implemented")
 }
 
 func (UnimplementedStartedServiceServer) SubmitOpenVPNChallengeResponse(context.Context, *OpenVPNChallengeSubmission) (*emptypb.Empty, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method SubmitOpenVPNChallengeResponse not implemented")
+	return nil, status.Error(codes.Unimplemented, "method SubmitOpenVPNChallengeResponse not implemented")
 }
 
 func (UnimplementedStartedServiceServer) CancelOpenVPNChallenge(context.Context, *OpenVPNChallengeCancel) (*emptypb.Empty, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method CancelOpenVPNChallenge not implemented")
+	return nil, status.Error(codes.Unimplemented, "method CancelOpenVPNChallenge not implemented")
 }
 
 func (UnimplementedStartedServiceServer) SubscribeNotifications(*emptypb.Empty, grpc.ServerStreamingServer[NotificationEvent]) error {
-	return status.Errorf(codes.Unimplemented, "method SubscribeNotifications not implemented")
+	return status.Error(codes.Unimplemented, "method SubscribeNotifications not implemented")
 }
 
 func (UnimplementedStartedServiceServer) URLTestOutbound(context.Context, *URLTestOutboundRequest) (*URLTestOutboundResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method URLTestOutbound not implemented")
+	return nil, status.Error(codes.Unimplemented, "method URLTestOutbound not implemented")
 }
 
 func (UnimplementedStartedServiceServer) GetRules(context.Context, *emptypb.Empty) (*RuleList, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method GetRules not implemented")
+	return nil, status.Error(codes.Unimplemented, "method GetRules not implemented")
 }
 
 func (UnimplementedStartedServiceServer) GetGroups(context.Context, *emptypb.Empty) (*Groups, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method GetGroups not implemented")
+	return nil, status.Error(codes.Unimplemented, "method GetGroups not implemented")
 }
 
 func (UnimplementedStartedServiceServer) GetGroup(context.Context, *GetGroupRequest) (*Group, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method GetGroup not implemented")
+	return nil, status.Error(codes.Unimplemented, "method GetGroup not implemented")
 }
 
 func (UnimplementedStartedServiceServer) GetOutbounds(context.Context, *emptypb.Empty) (*OutboundList, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method GetOutbounds not implemented")
+	return nil, status.Error(codes.Unimplemented, "method GetOutbounds not implemented")
 }
 
 func (UnimplementedStartedServiceServer) SubscribeDNSQueries(*SubscribeDNSQueriesRequest, grpc.ServerStreamingServer[DnsQueryEvent]) error {
-	return status.Errorf(codes.Unimplemented, "method SubscribeDNSQueries not implemented")
+	return status.Error(codes.Unimplemented, "method SubscribeDNSQueries not implemented")
 }
 
 func (UnimplementedStartedServiceServer) GetPool(context.Context, *GetPoolRequest) (*PoolList, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method GetPool not implemented")
+	return nil, status.Error(codes.Unimplemented, "method GetPool not implemented")
 }
 
 func (UnimplementedStartedServiceServer) GetDNSGroups(context.Context, *emptypb.Empty) (*DnsGroupList, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method GetDNSGroups not implemented")
+	return nil, status.Error(codes.Unimplemented, "method GetDNSGroups not implemented")
 }
 
 func (UnimplementedStartedServiceServer) GetRunningConfig(context.Context, *emptypb.Empty) (*RunningConfig, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method GetRunningConfig not implemented")
+	return nil, status.Error(codes.Unimplemented, "method GetRunningConfig not implemented")
 }
 
 func (UnimplementedStartedServiceServer) GetURLViaOutbound(context.Context, *GetURLViaOutboundRequest) (*GetURLViaOutboundResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method GetURLViaOutbound not implemented")
+	return nil, status.Error(codes.Unimplemented, "method GetURLViaOutbound not implemented")
 }
 
 func (UnimplementedStartedServiceServer) GetEffectiveConfig(context.Context, *emptypb.Empty) (*RunningConfig, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method GetEffectiveConfig not implemented")
+	return nil, status.Error(codes.Unimplemented, "method GetEffectiveConfig not implemented")
 }
 
 func (UnimplementedStartedServiceServer) GetOutboundConfig(context.Context, *GetOutboundConfigRequest) (*OutboundConfig, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method GetOutboundConfig not implemented")
+	return nil, status.Error(codes.Unimplemented, "method GetOutboundConfig not implemented")
 }
 
 func (UnimplementedStartedServiceServer) GetChainStatus(context.Context, *GetChainStatusRequest) (*ChainState, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method GetChainStatus not implemented")
+	return nil, status.Error(codes.Unimplemented, "method GetChainStatus not implemented")
 }
 
 func (UnimplementedStartedServiceServer) SetChainPositionEnabled(context.Context, *SetChainPositionEnabledRequest) (*SetChainPositionEnabledResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method SetChainPositionEnabled not implemented")
+	return nil, status.Error(codes.Unimplemented, "method SetChainPositionEnabled not implemented")
 }
 
 func (UnimplementedStartedServiceServer) SetEndpointEnabled(context.Context, *SetEndpointEnabledRequest) (*SetEndpointEnabledResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method SetEndpointEnabled not implemented")
+	return nil, status.Error(codes.Unimplemented, "method SetEndpointEnabled not implemented")
 }
 
 func (UnimplementedStartedServiceServer) GetWireGuardStatus(context.Context, *WireGuardStatusRequest) (*WireGuardEndpointStatus, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method GetWireGuardStatus not implemented")
+	return nil, status.Error(codes.Unimplemented, "method GetWireGuardStatus not implemented")
 }
 
 func (UnimplementedStartedServiceServer) GetTailscaleStatus(context.Context, *TailscaleStatusRequest) (*TailscaleEndpointStatus, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method GetTailscaleStatus not implemented")
+	return nil, status.Error(codes.Unimplemented, "method GetTailscaleStatus not implemented")
 }
 
 func (UnimplementedStartedServiceServer) TailscaleLogin(context.Context, *TailscaleLoginRequest) (*emptypb.Empty, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method TailscaleLogin not implemented")
+	return nil, status.Error(codes.Unimplemented, "method TailscaleLogin not implemented")
 }
 
 func (UnimplementedStartedServiceServer) StartConnectionTest(*ConnectionTestRequest, grpc.ServerStreamingServer[ConnectionTestProgress]) error {
-	return status.Errorf(codes.Unimplemented, "method StartConnectionTest not implemented")
+	return status.Error(codes.Unimplemented, "method StartConnectionTest not implemented")
 }
 
 func (UnimplementedStartedServiceServer) SetImpair(context.Context, *SetImpairRequest) (*ImpairStatus, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method SetImpair not implemented")
+	return nil, status.Error(codes.Unimplemented, "method SetImpair not implemented")
 }
 
 func (UnimplementedStartedServiceServer) ScheduleImpair(context.Context, *ScheduleImpairRequest) (*ImpairStatus, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method ScheduleImpair not implemented")
+	return nil, status.Error(codes.Unimplemented, "method ScheduleImpair not implemented")
 }
 
 func (UnimplementedStartedServiceServer) GetImpairStatus(context.Context, *ImpairStatusRequest) (*ImpairStatus, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method GetImpairStatus not implemented")
+	return nil, status.Error(codes.Unimplemented, "method GetImpairStatus not implemented")
 }
 
 func (UnimplementedStartedServiceServer) ClearDNSCache(context.Context, *emptypb.Empty) (*emptypb.Empty, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method ClearDNSCache not implemented")
+	return nil, status.Error(codes.Unimplemented, "method ClearDNSCache not implemented")
 }
 func (UnimplementedStartedServiceServer) mustEmbedUnimplementedStartedServiceServer() {}
 func (UnimplementedStartedServiceServer) testEmbeddedByValue()                        {}
@@ -1362,7 +1362,7 @@ type UnsafeStartedServiceServer interface {
 }
 
 func RegisterStartedServiceServer(s grpc.ServiceRegistrar, srv StartedServiceServer) {
-	// If the following call pancis, it indicates UnimplementedStartedServiceServer was
+	// If the following call panics, it indicates UnimplementedStartedServiceServer was
 	// embedded by pointer and is nil.  This will cause panics if an
 	// unimplemented method is ever invoked, so we test this at initialization
 	// time to prevent it from happening at runtime later due to I/O.
@@ -1402,11 +1402,11 @@ func _StartedService_SubscribeServiceStatus_Handler(srv interface{}, stream grpc
 type StartedService_SubscribeServiceStatusServer = grpc.ServerStreamingServer[ServiceStatus]
 
 func _StartedService_SubscribeLog_Handler(srv interface{}, stream grpc.ServerStream) error {
-	m := new(emptypb.Empty)
+	m := new(SubscribeLogRequest)
 	if err := stream.RecvMsg(m); err != nil {
 		return err
 	}
-	return srv.(StartedServiceServer).SubscribeLog(m, &grpc.GenericServerStream[emptypb.Empty, Log]{ServerStream: stream})
+	return srv.(StartedServiceServer).SubscribeLog(m, &grpc.GenericServerStream[SubscribeLogRequest, Log]{ServerStream: stream})
 }
 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.

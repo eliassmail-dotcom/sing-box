@@ -32,7 +32,7 @@ import (
 
 // networkQualityTestInboundType marks the routed quality test in the
 // connection list (SPEC 139 §3.6, §5.8).
-const networkQualityTestInboundType = "lx-nq-test"
+const networkQualityTestInboundType = lxtrace.InboundTypeNetworkQualityTest
 
 // networkQualityRefusalWait bounds how long a broken pipe waits for the
 // router's reason: the router closes the pipe before it reports why.
@@ -47,6 +47,18 @@ const networkQualityCloseWait = 2 * time.Second
 var networkQualityTestSlot = make(chan struct{}, 1)
 
 var errNetworkQualityHTTP3 = errors.New("http3 through the router is not supported, pass an outbound tag")
+
+// guardNetworkQualityTestLx runs the test through the router on a guarded stream (see
+// runGuardedStream): the call comes back here with that stream and goes on as upstream.
+// With a tag the test holds no slot and handled is false.
+func (s *StartedService) guardNetworkQualityTestLx(request *NetworkQualityTestRequest, stream grpc.ServerStreamingServer[NetworkQualityTestProgress]) (handled bool, err error) {
+	if _, isGuarded := stream.(*guardedStream[NetworkQualityTestProgress]); isGuarded || request.OutboundTag != "" {
+		return false, nil
+	}
+	return true, runGuardedStream(stream, func(stream *guardedStream[NetworkQualityTestProgress]) error {
+		return s.StartNetworkQualityTest(request, stream)
+	})
+}
 
 // networkQualityDialerLx returns the dialer StartNetworkQualityTest uses and
 // the release of the test's limits. With a tag it returns upstream as is;

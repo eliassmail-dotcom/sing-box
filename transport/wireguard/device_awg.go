@@ -5,6 +5,7 @@ package wireguard
 import (
 	"encoding/base64"
 	"encoding/hex"
+	"math"
 	"strings"
 
 	"github.com/sagernet/sing-box/log"
@@ -56,7 +57,7 @@ func awgIpcLines(o option.AmneziaWGOptions) (string, error) {
 	if !o.IsSet() {
 		return "", nil
 	}
-	if err := validateJunk(o); err != nil {
+	if err := validateSizes(o); err != nil {
 		return "", err
 	}
 	headerKeyHex, err := awgHeaderProtectionKeyHex(o)
@@ -88,24 +89,18 @@ func awgIpcLines(o option.AmneziaWGOptions) (string, error) {
 		writeStr(key, spec)
 		return nil
 	}
-	// WireSock-style id/ip/ib masquerade is sugar over I1: masqueI1I2 generates
-	// the CPS string (i2 is always "" today). It returns "" when no masquerade
-	// is set, and errors on a conflict with an explicit I1 or on invalid
-	// id/ip/ib. The QUIC profile is generated per handshake instead (see
-	// masqueQUICDynamic / awgDecoyFunc).
+	// WireSock-style id/ip/ib masquerade is sugar over I1: masqueI1 generates
+	// the CPS string. It returns "" when no masquerade is set or when its decoy
+	// is generated per handshake (ip=quic, see awgDecoyFunc), and errors on a
+	// conflict with an explicit I1 or on invalid id/ip/ib. Every profile is one
+	// packet, so I2 stays the user's.
 	i1 := o.I1
-	i2 := o.I2
-	masque, masque2, err := masqueI1I2(o)
+	masque, err := masqueI1(o)
 	if err != nil {
 		return "", err
 	}
-	if masque != "" && !masqueQUICDynamic(o) {
+	if masque != "" {
 		i1 = masque
-		// Every sugar profile is single-packet today (i2 == ""); a user-supplied
-		// i2 next to the sugar stays the user's.
-		if masque2 != "" {
-			i2 = masque2
-		}
 	}
 
 	writeUint("jc", o.Jc)
@@ -124,7 +119,7 @@ func awgIpcLines(o option.AmneziaWGOptions) (string, error) {
 		}
 	}
 	writeStr("i1", i1)
-	writeStr("i2", i2)
+	writeStr("i2", o.I2)
 	writeStr("i3", o.I3)
 	writeStr("i4", o.I4)
 	writeStr("i5", o.I5)
@@ -198,27 +193,92 @@ func awgHeaderProtectionKeyHex(o option.AmneziaWGOptions) (string, error) {
 // awgKeepaliveSpec validates the per-peer persistent_keepalive_interval and
 // returns its canonical IpcSet spec: "N" (plain WireGuard), "min-max" (AWG
 // 3.x — the device re-picks the interval from the range at every arming) or
-// "" when off.
+// "" when off. The device keeps the interval in 16 bits, as WireGuard does.
 func awgKeepaliveSpec(keepalive option.AWGRange) (string, error) {
-	return keepalive.Spec()
+	return keepalive.SpecMax(math.MaxUint16)
 }
 
-// validateJunk rejects a jmin/jmax junk-size range with jmin > jmax before it
-// reaches the device, so a bad config fails at endpoint build / `sing-box check`
-// with a clear error instead of panicking later at handshake time. The vendored
-// amneziawg-go (device/send.go) sizes each junk packet rand(0..jmax-jmin)+jmin
-// before a handshake initiation; jmax < jmin makes rand.Int's argument <= 0 and
-// panics in the retransmit-timer goroutine. amneziawg-go's uapi checks each
-// field > 0 individually but not jmin <= jmax, which is why we add it here.
-//
-// Only this crash case is guarded: jc>0 without sizes (sends empty junk) or
-// sizes without jc (junk never sent) are wasteful but harmless and stay allowed,
-// to keep the diff minimal and avoid rejecting a working real-server config.
-func validateJunk(o option.AmneziaWGOptions) error {
+const (
+	// awgMaxUDPPayload4 / awgMaxUDPPayload6 are the largest datagrams that
+	// exist over IPv4 and IPv6: 65535 bytes less the IPv4 and UDP headers, and
+	// less the UDP header alone.
+	awgMaxUDPPayload4 = 65507
+	awgMaxUDPPayload6 = 65527
+	// awgMaxJunkBytes bounds jc*jmax: the burst is built in memory before every
+	// handshake initiation.
+	awgMaxJunkBytes = 8 << 20
+	// awgMaxTransportPadding is the largest s4 an empty data message still fits
+	// with: the datagram, and the device's buffer behind the send headroom. A
+	// few bytes above it the payload offset leaves the buffer, a panic.
+	awgMaxTransportPadding = min(awgMaxUDPPayload6, device.MaxMessageSize-device.MessageEncapsulatingTransportSize) -
+		device.MessageTransportSize
+	// awgReceiveBuffer is what one datagram is received into when the bind reads
+	// them one by one (Windows, iOS); elsewhere it is larger than a datagram.
+	awgReceiveBuffer = device.MaxMessageSize
+)
+
+// validateSizes rejects junk and padding values that crash the process, take
+// its memory or fit no datagram, so a bad config fails at endpoint build /
+// `sing-box check` naming the field (SPEC 008). An error here stops the whole
+// config, so a value that only keeps this node's handshake from completing is
+// not rejected, see awgSizeWarnings. Wasteful values stay allowed too: jc
+// without sizes (empty junk is skipped), sizes without jc (junk is never
+// built).
+func validateSizes(o option.AmneziaWGOptions) error {
 	if o.Jmin > o.Jmax {
 		return E.New("amneziawg: jmin (", F.ToString(o.Jmin), ") must be <= jmax (", F.ToString(o.Jmax), ")")
 	}
+	for _, field := range []struct {
+		key     string
+		value   uint32
+		limit   uint32
+		skipped bool
+	}{
+		{"jc", o.Jc, math.MaxUint16, false},
+		{"jmax", o.Jmax, math.MaxUint16, o.Jc == 0},
+		{"s1", o.S1, awgMaxUDPPayload6 - device.MessageInitiationSize, false},
+		{"s2", o.S2, awgMaxUDPPayload6 - device.MessageResponseSize, false},
+		{"s3", o.S3, math.MaxUint16, false},
+		{"s4", o.S4, awgMaxTransportPadding, false},
+	} {
+		if field.value > field.limit && !field.skipped {
+			return E.New("amneziawg: ", field.key, " (", F.ToString(field.value), ") must be <= ", F.ToString(field.limit))
+		}
+	}
+	if burst := uint64(o.Jc) * uint64(o.Jmax); burst > awgMaxJunkBytes {
+		return E.New("amneziawg: jc (", F.ToString(o.Jc), ") * jmax (", F.ToString(o.Jmax), ") must be <= ", F.ToString(awgMaxJunkBytes),
+			" bytes, the junk before every handshake is built in memory")
+	}
 	return nil
+}
+
+// awgSizeWarnings names the values validateSizes lets through although the
+// handshake cannot complete with them, or not every time. receiveBuffer is
+// awgReceiveBuffer, a parameter for the tests.
+func awgSizeWarnings(o option.AmneziaWGOptions, receiveBuffer uint32) []string {
+	var warnings []string
+	warn := func(key string, value, limit uint32, reason string) {
+		if value > limit {
+			warnings = append(warnings, F.ToString("amneziawg: ", key, " (", value, ") is over ", limit, ": ", reason))
+		}
+	}
+	if o.Jc > 0 {
+		warn("jmax", o.Jmax, awgMaxUDPPayload4, "a junk packet above that size is not sent over IPv4, and the handshake is not sent after it")
+	}
+	warn("s1", o.S1, awgMaxUDPPayload4-device.MessageInitiationSize, "the handshake initiation does not fit a datagram over IPv4, the node will not come up")
+	if limit := receiveBuffer - device.MessageResponseSize; o.S2 > limit {
+		warn("s2", o.S2, limit, "the server's handshake response does not fit the receive buffer on this system, the node will not come up")
+	} else {
+		warn("s2", o.S2, awgMaxUDPPayload4-device.MessageResponseSize, "the server's handshake response does not fit a datagram over IPv4, the node will not come up")
+	}
+	return warnings
+}
+
+// warnAWGSizes logs awgSizeWarnings when the endpoint is built.
+func warnAWGSizes(o option.AmneziaWGOptions, logger log.ContextLogger) {
+	for _, warning := range awgSizeWarnings(o, awgReceiveBuffer) {
+		logger.Warn(warning)
+	}
 }
 
 // masqueQUICDynamic reports whether the id/ip/ib masquerade is the QUIC profile,

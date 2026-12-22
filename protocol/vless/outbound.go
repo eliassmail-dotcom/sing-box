@@ -14,7 +14,7 @@ import (
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
-	"github.com/sagernet/sing-box/protocol/vless/encryption"
+	"github.com/sagernet/sing-box/protocol/vless/encryption" // lx: SPEC 032
 	"github.com/sagernet/sing-box/transport/v2ray"
 	"github.com/sagernet/sing-vmess/packetaddr"
 	"github.com/sagernet/sing-vmess/vless"
@@ -259,6 +259,7 @@ func (h *vlessDialer) DialContext(ctx context.Context, network string, destinati
 	if err != nil {
 		return nil, err
 	}
+	// lx: SPEC 032 — the post-quantum layer goes beneath the vless client.
 	if h.finalMaskChain != nil {
 		conn, err = h.finalMaskChain.Wrap(ctx, conn)
 		if err != nil { return nil, err }
@@ -317,6 +318,7 @@ func (h *vlessDialer) ListenPacket(ctx context.Context, destination M.Socksaddr)
 		common.Close(conn)
 		return nil, err
 	}
+	// lx: SPEC 032 — the post-quantum layer goes beneath the vless client.
 	if h.finalMaskChain != nil {
 		conn, err = h.finalMaskChain.Wrap(ctx, conn)
 		if err != nil { return nil, err }

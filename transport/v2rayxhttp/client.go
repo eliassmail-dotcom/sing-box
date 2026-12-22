@@ -13,12 +13,13 @@
 //
 //	stream-one : a single POST whose request body carries client->server
 //	             bytes and whose response body carries server->client bytes
-//	             (one fully bidirectional HTTP/2 stream). Closest to
-//	             httpupgrade; this is the mode "auto" falls back to here.
+//	             (one fully bidirectional HTTP stream). Closest to
+//	             httpupgrade; "auto" picks it with REALITY.
 //	stream-up  : a single streamed POST for the upload direction plus a
 //	             separate GET whose response body is the download direction.
-//	packet-up  : a GET download stream plus sequential POST upload packets,
-//	             each "<path>/<sessionId>/<seq>" carrying one write.
+//	packet-up  : a GET download stream plus sequenced POST upload packets,
+//	             each "<path>/<sessionId>/<seq>" carrying a batch of writes;
+//	             "auto" picks it without REALITY.
 package v2rayxhttp
 
 import (
@@ -56,7 +57,6 @@ var _ adapter.V2RayClientTransport = (*Client)(nil)
 
 type Client struct {
 	ctx        context.Context
-	dialer     N.Dialer
 	serverAddr M.Socksaddr
 	// xmux owns the pool of HTTP connections; every dial takes one from it and
 	// releases it when the conn closes (SPECS/TASKS/059).
@@ -105,6 +105,17 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 		return nil, err
 	}
 
+	var logger log.ContextLogger
+	if logFactory := service.FromContext[log.Factory](ctx); logFactory != nil {
+		logger = logFactory.NewLogger("xhttp")
+	}
+	// Messages go out under the "xhttp" logger tag: "xhttp: <message>".
+	warn := func(message string) {
+		if logger != nil {
+			logger.Warn(message)
+		}
+	}
+
 	meta, err := normalizeMeta(metaOptions{
 		SessionPlacement:     options.SessionPlacement,
 		SessionKey:           options.SessionKey,
@@ -123,6 +134,7 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 		XPaddingMethod:       options.XPaddingMethod,
 		ScMaxEachPostBytes:   options.ScMaxEachPostBytes,
 		ScMinPostsIntervalMs: options.ScMinPostsIntervalMs,
+		Warn:                 warn,
 	}, mode)
 	if err != nil {
 		return nil, err
@@ -131,17 +143,6 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 	xmuxConfig, err := normalizeXmux(options.Xmux)
 	if err != nil {
 		return nil, err
-	}
-
-	var logger log.ContextLogger
-	if logFactory := service.FromContext[log.Factory](ctx); logFactory != nil {
-		logger = logFactory.NewLogger("xhttp")
-	}
-	// Messages go out under the "xhttp" logger tag: "xhttp: <message>".
-	warn := func(message string) {
-		if logger != nil {
-			logger.Warn(message)
-		}
 	}
 
 	// lx: SPEC 104 — the HTTP version follows tls.alpn, REALITY and the presence
@@ -178,7 +179,7 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 			scheme = "http"
 		} else {
 			scheme = "https"
-			tlsDialer = tls.NewDialer(dialer, tlsConfig)
+			tlsDialer = newSniffGuardTLSDialer(ctx, tls.NewDialer(dialer, tlsConfig)) // lx: SPEC 060
 		}
 		newConn = func() xmuxConn {
 			return &http1XmuxConn{transport: newHTTP1Transport(dialer, tlsDialer)}
@@ -192,7 +193,7 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 		if len(tlsConfig.NextProtos()) == 0 {
 			tlsConfig.SetNextProtos([]string{http2.NextProtoTLS})
 		}
-		tlsDialer := tls.NewDialer(dialer, tlsConfig)
+		tlsDialer := newSniffGuardTLSDialer(ctx, tls.NewDialer(dialer, tlsConfig)) // lx: SPEC 060
 		newConn = func() xmuxConn {
 			return &http2XmuxConn{transport: newHTTP2Transport(tlsDialer, xmuxConfig.keepAlivePeriod)}
 		}
@@ -221,9 +222,8 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 	// trailing slash is load-bearing: reverse proxies (e.g. nginx `location
 	// /upload/ {}`) 301-redirect a bare "/upload" to "/upload/", and our download
 	// RoundTrip does not follow redirects, so the 301 surfaces as a dial error.
-	// The one place the slash must go is stream-one's bare path (empty sessionId),
-	// where the Xray server keys the bidirectional branch on an exact bare path —
-	// that trim happens locally in applyMeta, not globally here (lx: SPEC 002).
+	// The slash Xray adds to a path without one is applyMeta's business
+	// (normalizedBasePath, lx: SPEC 043, 142).
 	// Like Xray (GetNormalizedPath/GetNormalizedQuery), everything after the
 	// first "?" is the request query, not part of the path: relays such as
 	// Cloudflare Workers read their parameters from it (lx: SPEC 119, issue #36).
@@ -247,7 +247,6 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 
 	return &Client{
 		ctx:            ctx,
-		dialer:         dialer,
 		serverAddr:     serverAddr,
 		xmux:           xmux,
 		scheme:         scheme,
@@ -280,7 +279,6 @@ func (c *Client) DialContext(ctx context.Context) (net.Conn, error) {
 		trace.end(err)
 		return nil, err
 	}
-	xmuxClient.addOpenUsage(1)
 	// lx: SPEC 077 — one release handle for the whole dial. The conn's Close and
 	// fail share it with this error path, so a raise that fails INSIDE the dial
 	// (fail already released the slot before the error surfaced here) cannot
@@ -304,7 +302,7 @@ func (c *Client) dialMode(ctx context.Context, sessionID string, xmuxClient *xmu
 		// mode, live-validated against Xray 3x-ui). Xray also picks stream-up when
 		// downloadSettings is present, but we don't support asymmetric transport.
 		if c.realityEnabled {
-			return c.dialStreamOne(ctx, sessionID, xmuxClient, release, trace)
+			return c.dialStreamOne(ctx, xmuxClient, release, trace)
 		}
 		return c.dialPacketUp(ctx, sessionID, xmuxClient, release, trace)
 	case modePacketUp:
@@ -312,7 +310,7 @@ func (c *Client) dialMode(ctx context.Context, sessionID string, xmuxClient *xmu
 	case modeStreamUp:
 		return c.dialStreamUp(ctx, sessionID, xmuxClient, release, trace)
 	case modeStreamOne:
-		return c.dialStreamOne(ctx, sessionID, xmuxClient, release, trace)
+		return c.dialStreamOne(ctx, xmuxClient, release, trace)
 	default:
 		return nil, E.New("v2ray-xhttp: unknown mode: ", c.mode)
 	}
@@ -323,25 +321,21 @@ func (c *Client) Close() error {
 	return nil
 }
 
-// baseURL builds a fresh request URL targeting the normalized base path. The
-// placement engine (applyMeta) appends session/seq path segments and query params
-// as configured; applyXPadding attaches the padding. The base path is literal
-// (lx: SPEC 142); the configured query is set verbatim, and query placements
-// add to it.
-func (c *Client) baseURL() (*url.URL, error) {
-	// lx: SPEC 142 — the path is literal, as Xray assigns GetNormalizedPath to
-	// requestURL.Path: "/a%2Fb/" is the prefix the server was configured with,
-	// not an escape of "/a/b/", and "/100%/" is a path, not a parse error.
-	u := &url.URL{
-		Scheme: c.scheme,
-		Host:   c.serverAddr.String(),
-		Path:   c.path,
+// baseURL builds a fresh request URL targeting the base path. The placement
+// engine (applyMeta) appends session/seq path segments and query params as
+// configured; applyXPadding attaches the padding. The configured query is set
+// verbatim, and query placements add to it.
+//
+// lx: SPEC 142 — the path is literal, as Xray assigns GetNormalizedPath to
+// requestURL.Path: "/a%2Fb/" is the prefix the server was configured with, not
+// an escape of "/a/b/", and "/100%/" is a path, not a parse error.
+func (c *Client) baseURL() *url.URL {
+	return &url.URL{
+		Scheme:   c.scheme,
+		Host:     c.serverAddr.String(),
+		Path:     c.path,
+		RawQuery: c.query,
 	}
-	if !strings.HasPrefix(u.Path, "/") {
-		u.Path = "/" + u.Path
-	}
-	u.RawQuery = c.query
-	return u, nil
 }
 
 // newRequest constructs an XHTTP request: it builds the base URL, lets the
@@ -349,11 +343,8 @@ func (c *Client) baseURL() (*url.URL, error) {
 // X-Padding. An empty sessionID emits no session metadata (stream-one targets the
 // bare path with no sessionId, which is how the server routes the bidirectional
 // branch). An empty seqStr emits no seq (stream modes).
-func (c *Client) newRequest(ctx context.Context, method, sessionID, seqStr string, body interface{ Read([]byte) (int, error) }) (*http.Request, error) {
-	u, err := c.baseURL()
-	if err != nil {
-		return nil, err
-	}
+func (c *Client) newRequest(ctx context.Context, method, sessionID, seqStr string, body interface{ Read([]byte) (int, error) }) *http.Request {
+	u := c.baseURL()
 	basePath := u.Path
 	request := &http.Request{
 		Method: method,
@@ -375,7 +366,7 @@ func (c *Client) newRequest(ctx context.Context, method, sessionID, seqStr strin
 	if c.httpVersion == httpVersion11 && seqStr == "" {
 		request.Close = true
 	}
-	return request.WithContext(ctx), nil
+	return request.WithContext(ctx)
 }
 
 // newSessionID returns a random session id for one dial. With session_table and
