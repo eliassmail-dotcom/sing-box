@@ -11,7 +11,7 @@ permissions:
   contents: read
   actions: read
 env:
-  APPLE_SHA: 4a07fc6e10ca8b43e8d083cbb641faf6c088c2c5
+  APPLE_SHA: 8af0902a8db55eb627e66acce07a83512f5be7a9
   CORE_SHA: 6e91b1a144a2a69fb365eda106f9505751924b60
   GATE_RUN: '51184732000'
   UPSTREAM_SYNC_SHA: 441a445bf73c86437e190bf23faeeafc1b4316a4
