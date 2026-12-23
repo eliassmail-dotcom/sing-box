@@ -42,6 +42,7 @@ type Endpoint struct {
 	pause          pause.Manager
 	pauseCallback  *list.Element[pause.Callback]
 	stateAccess    sync.Mutex
+	resumeErr      common.TypedValue[error] // lx: surface failed network wake until a successful retry
 	// lx: SPEC 020 — true while the protocol layer holds this device down for
 	// idle-suspend. onPauseUpdated must not Up() a suspended device: a
 	// screen-off/on or network pause/wake cycle would otherwise resurrect it
@@ -348,12 +349,20 @@ func (e *Endpoint) DialContext(ctx context.Context, network string, destination 
 	if !destination.Addr.IsValid() {
 		return nil, E.Cause(os.ErrInvalid, "invalid non-IP destination")
 	}
+	// lx: do not silently dial a device left down by a failed wake.
+	if err := e.resumeErr.Load(); err != nil {
+		return nil, err
+	}
 	return e.dialTunDevice(ctx, network, destination) // lx: SPEC 020 level 3 + issue #75 — nil-safe, one read of tunDevice; upstream: e.tunDevice.DialContext
 }
 
 func (e *Endpoint) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
 	if !destination.Addr.IsValid() {
 		return nil, E.Cause(os.ErrInvalid, "invalid non-IP destination")
+	}
+	// lx: same wake failure contract for packet traffic.
+	if err := e.resumeErr.Load(); err != nil {
+		return nil, err
 	}
 	return e.listenTunDevice(ctx, destination) // lx: SPEC 020 level 3 + issue #75 — upstream: e.tunDevice.ListenPacket
 }
@@ -369,6 +378,7 @@ func (e *Endpoint) Close() error {
 	}
 	e.stateAccess.Lock()
 	defer e.stateAccess.Unlock()
+	e.resumeErr.Store(nil) // lx: never carry an error beyond this device
 	if e.device != nil {
 		e.device.Down()
 		e.device.Close()
@@ -393,6 +403,11 @@ func (e *Endpoint) BindUpdate() error {
 	if wgDevice == nil || e.pause != nil && e.pause.IsNetworkPaused() {
 		return nil
 	}
+	// lx: BindUpdate on a down device is a no-op; retry Up after a failed
+	// wake, but never resurrect a device intentionally suspended or closing.
+	if e.resumeErr.Load() != nil && !e.suspended.Load() && !e.quiesced.Load() {
+		return e.resumeDeviceLocked()
+	}
 	return wgDevice.BindUpdate()
 }
 
@@ -413,8 +428,7 @@ func (e *Endpoint) updateNetworkPause(paused bool) {
 		e.device.Down()
 		e.markSessionDown() // lx: SPEC 145
 	} else if !e.suspended.Load() && !e.quiesced.Load() { // lx: SPEC 020/030 — a sleeping or closing endpoint stays down; upstream: else
-		e.markSessionUp() // lx: SPEC 145
-		e.device.Up()
+		_ = e.resumeDeviceLocked() // lx: record the failure for dial and interface retry
 	}
 }
 

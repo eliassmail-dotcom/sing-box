@@ -134,6 +134,7 @@ func (e *Endpoint) Teardown() {
 	// Release the device under stateAccess, the mutex the pause handler takes, so
 	// a queued pause event finds no device.
 	e.stateAccess.Lock()
+	e.resumeErr.Store(nil) // lx: the next device must not inherit a stale wake failure
 	if e.device != nil {
 		e.device.Down()
 		e.device.Close()

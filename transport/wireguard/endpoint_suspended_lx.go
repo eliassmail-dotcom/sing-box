@@ -52,14 +52,28 @@ func (e *Endpoint) Resume() error {
 	e.stateAccess.Lock()
 	defer e.stateAccess.Unlock()
 	e.suspended.Store(false)
+	return e.resumeDeviceLocked()
+}
+
+// resumeDeviceLocked records the outcome of every wake (stateAccess held).
+// A failed Up leaves wireguard-go down; only a successful Up clears the error.
+func (e *Endpoint) resumeDeviceLocked() error {
+	wgDevice := e.loadDevice()
+	var err error
 	if e.resumeErrHook != nil { // tests only: stand in for a device.Up() failure
-		return e.resumeErrHook()
+		err = e.resumeErrHook()
+	} else if wgDevice != nil {
+		err = wgDevice.Up()
 	}
-	if wgDevice := e.loadDevice(); wgDevice != nil { // issue #75
-		e.markSessionUp() // lx: SPEC 145
-		return wgDevice.Up()
+	e.resumeErr.Store(err)
+	if wgDevice != nil {
+		if err == nil {
+			e.markSessionUp()
+		} else {
+			e.markSessionDown()
+		}
 	}
-	return nil
+	return err
 }
 
 // ActiveTCPFlows reports the number of ESTABLISHED TCP connections inside the
