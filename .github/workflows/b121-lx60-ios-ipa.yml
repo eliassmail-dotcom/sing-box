@@ -167,7 +167,7 @@ jobs:
     env:
       CORE_FRAMEWORK_RUN: ${{ github.run_id }}
     runs-on: xcode-27
-    timeout-minutes: 85
+    timeout-minutes: 150
     steps:
       - name: Require exact compatible ARM64 Xcode and iOS SDK
         shell: bash
@@ -293,6 +293,19 @@ jobs:
           assert s.count('coreVersion="LX.37"')==1
           s=s.replace('coreVersion="LX.37"', 'coreVersion="1.14.10-lx.60", coreSourceCommit=os.environ["CORE_SHA"], coreFrameworkRun=int(os.environ["CORE_FRAMEWORK_RUN"]), upstreamSyncCommit=os.environ["UPSTREAM_SYNC_SHA"], localGeneratorVersion="2.0.0+cs2-corp001-r2", localGeneratorSource=os.environ["APPLE_SHA"]')
           s=s.replace('deliveryStatus="Physical iPhone acceptance pending"', 'deliveryStatus="B121 LX60 parity engineering test IPA; physical iPhone acceptance pending; no OTA"')
+          # 2026-12-23: tolerate the degraded macOS runner pool — raise the
+          # recipe test driver's hardcoded timeouts (owner GO).
+          tdp=Path('scripts/run_release_ios_tests.py')
+          td=tdp.read_text()
+          assert td.count('timeout=180, stderr=subprocess.PIPE')==1
+          assert td.count('code = proc.wait(timeout=900)')==1
+          assert td.count('timeout=90,text=True')==1
+          assert td.count('"--output-path","build/B51.xcresult"],120')==1
+          td=td.replace('timeout=180, stderr=subprocess.PIPE','timeout=600, stderr=subprocess.PIPE')
+          td=td.replace('code = proc.wait(timeout=900)','code = proc.wait(timeout=1800)')
+          td=td.replace('timeout=90,text=True','timeout=300,text=True')
+          td=td.replace('"--output-path","build/B51.xcresult"],120','"--output-path","build/B51.xcresult"],600')
+          tdp.write_text(td)
           # Reuse the proven recipe; split the native gates and packaging.
           summary = s.index('xcrun xcresulttool get test-results summary')
           archive = s.index('xcodebuild archive -quiet', summary)
