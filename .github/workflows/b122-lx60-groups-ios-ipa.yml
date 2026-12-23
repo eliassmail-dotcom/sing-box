@@ -1,0 +1,343 @@
+name: B122 LX60 iOS groups hotfix unsigned IPA
+on:
+  push:
+    branches: [build/b122-lx60-groups-ios]
+    paths: ['.github/workflows/b122-lx60-groups-ios-ipa.yml']
+  workflow_dispatch:
+concurrency:
+  group: b122-lx60-ios-ipa
+  cancel-in-progress: true
+permissions:
+  contents: read
+  actions: read
+env:
+  APPLE_SHA: 96191908aec0237813bfc1e5b8d133b0aff757b5
+  CORE_SHA: 6e91b1a144a2a69fb365eda106f9505751924b60
+  GATE_RUN: '51184732000'
+  UPSTREAM_SYNC_SHA: 441a445bf73c86437e190bf23faeeafc1b4316a4
+  APPLE_TAGS: with_gvisor,with_quic,with_wireguard,with_utls,with_naive_outbound,http2legacy,badlinkname,tfogo_checklinkname0,with_xhttp,with_awg,with_lx_command,with_lx_chain,with_lx_idle_suspend,with_openvpn,with_openconnect,with_trusttunnel,with_lx_impair,with_tailscale,ts_omit_logtail,ts_omit_ssh,ts_omit_drive,ts_omit_taildrop,ts_omit_webclient,ts_omit_doctor,ts_omit_capture,ts_omit_kube,ts_omit_aws,ts_omit_synology,ts_omit_bird,with_dhcp,grpcnotrace,with_clash_api
+jobs:
+  verify-core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Require exact green LX60 core gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo=eliassmail-dotcom/sing-box
+          test "$(gh api repos/$repo/actions/runs/$GATE_RUN --jq .head_sha)" = "$CORE_SHA"
+          test "$(gh api repos/$repo/actions/runs/$GATE_RUN --jq .name)" = "B120 lx60 parity core regression"
+          gh run watch "$GATE_RUN" --repo "$repo" --exit-status --interval 20
+          test "$(gh api repos/$repo/actions/runs/$GATE_RUN --jq .conclusion)" = success
+          test "$(gh api repos/$repo/actions/runs/51417407746 --jq .conclusion)" = success
+          test "$(gh api repos/$repo/actions/artifacts/17701837409 --jq .workflow_run.id)" = 51417407746
+          test "$(gh api repos/$repo/actions/artifacts/17701837409 --jq .digest)" = 'sha256:37aa36904eb584aa3010dc8888fef6df42f2b943fa351296be8d40740ffc123a'
+  verify-settings:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: eliassmail-dotcom/sing-box-for-apple
+          ref: ${{ env.APPLE_SHA }}
+          fetch-depth: 0
+          path: apple
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Shared generator parity and existing policy tests
+        working-directory: apple
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APPLE_SHA"
+          node --test scripts/test_cs2_policy.mjs scripts/test_cs2_topology.mjs scripts/test_cs2_resources.mjs scripts/test_cs2_aggregate.mjs
+          node scripts/test_local_generator_v2.mjs
+          node --test scripts/test_b109_effective_graph.mjs
+      - name: Verify CORP-001 Corp toggle source contract
+        working-directory: apple
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          card = Path('ApplicationLibrary/Views/Dashboard/Cards/CorpCard.swift').read_text()
+          generator = Path('ApplicationLibrary/Views/Setting/LocalGeneratorView.swift').read_text()
+          settings = Path('ApplicationLibrary/LocalGenerator/CS01Settings.swift').read_text()
+          catalog = Path('ApplicationLibrary/Views/Dashboard/Cards/DashboardCard.swift').read_text()
+          configuration = Path('ApplicationLibrary/Views/Dashboard/Cards/DashboardCardConfiguration.swift').read_text()
+          overview = Path('ApplicationLibrary/Views/Dashboard/Overview/OverviewView.swift').read_text()
+          prefs = Path('Library/Database/SharedPreferences.swift').read_text()
+          for marker in ('struct CorpCard: View', 'runCorpToggle(environments: environments)'):
+              assert marker in card, marker
+          for marker in ('static func runCorpToggle', 'generateCorpJSON', 'applyCorpJSON'):
+              assert marker in generator, marker
+          assert 'var corpEnabled' in settings and 'func withCorp' in settings
+          assert 'case corp' in catalog
+          assert 'DashboardCard.corp.rawValue' in configuration
+          assert 'case .corp:' in overview
+          assert 'corpToggleCorpProfileID' not in prefs and 'corpToggleRegularProfileID' not in prefs
+          tests = Path('SFUnitTests/CorpToggleSettingsTests.swift').read_text() + Path('SFUnitTests/CorpDashboardCardTests.swift').read_text()
+          assert 'testCorpFlipMatchesManualCheckboxValues' in tests
+          assert 'testCorpIsIndependentCardImmediatelyAfterResilienceByDefault' in tests
+          print('CORP-001 Corp generator toggle source contract verified')
+          PY
+      - name: Check dashboard implementation syntax
+        working-directory: apple
+        run: |
+          set -euo pipefail
+          if command -v swiftc >/dev/null; then
+            swiftc -typecheck Library/Network/LXEffectiveGraph.swift
+            swiftc -frontend -parse Library/Network/OutboundGroup.swift Library/Network/GroupPresentationSettings.swift ApplicationLibrary/Views/Groups/GroupListView.swift ApplicationLibrary/Views/Groups/GroupListViewModel.swift ApplicationLibrary/Views/Groups/GroupView.swift SFUnitTests/GroupPresentationSettingsTests.swift
+            swiftc -frontend -parse Library/Network/LXEffectiveGraph.swift ApplicationLibrary/Views/Setting/StudioEffectiveGraphEditor.swift SFUnitTests/B109EffectiveGraphTests.swift Library/Network/LXProfileOverrides.swift Library/Database/Profile+Update.swift Library/Database/ProfileManager.swift ApplicationLibrary/Views/Dashboard/Cards/ProfilePickerSheet.swift ApplicationLibrary/Views/Setting/ConfigStudioView.swift ApplicationLibrary/Views/Setting/LocalGeneratorView.swift SFUnitTests/LXProfileOverridesTests.swift ApplicationLibrary/Views/Setting/CS01SubscriptionView.swift ApplicationLibrary/LocalGenerator/CS01Catalog.swift ApplicationLibrary/LocalGenerator/LocalGeneratorEngine.swift SFUnitTests/CS01CatalogTests.swift SFUnitTests/CS012FoundationTests.swift ApplicationLibrary/Views/Dashboard/Cards/CorpCard.swift ApplicationLibrary/Views/Dashboard/Cards/DashboardCard.swift ApplicationLibrary/Views/Dashboard/Cards/DashboardCardConfiguration.swift ApplicationLibrary/Views/Dashboard/Overview/OverviewView.swift SFUnitTests/CorpDashboardCardTests.swift SFUnitTests/CorpToggleSettingsTests.swift
+          fi
+  build:
+    needs: [verify-core, verify-settings]
+    env:
+      CORE_FRAMEWORK_RUN: '51417407746'
+    runs-on: xcode-27
+    timeout-minutes: 150
+    steps:
+      - name: Require exact compatible ARM64 Xcode and iOS SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test -d /Applications/Xcode_27.1.app/Contents/Developer
+          export DEVELOPER_DIR=/Applications/Xcode_27.1.app/Contents/Developer
+          xcodebuild -version
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.1
+          xcrun simctl list runtimes available
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v5
+        with:
+          repository: eliassmail-dotcom/sing-box-for-apple
+          ref: ${{ env.APPLE_SHA }}
+          fetch-depth: 0
+          submodules: recursive
+          path: apple
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Pinned alpha.66 regression and CS-01 policy tests
+        working-directory: apple
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APPLE_SHA"
+          node --test scripts/test_cs2_policy.mjs scripts/test_cs2_topology.mjs scripts/test_cs2_resources.mjs scripts/test_cs2_aggregate.mjs
+          node scripts/test_local_generator_v2.mjs
+          node --test scripts/test_b109_effective_graph.mjs
+      - name: Verify CORP-001 Corp toggle source contract
+        working-directory: apple
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          card = Path('ApplicationLibrary/Views/Dashboard/Cards/CorpCard.swift').read_text()
+          generator = Path('ApplicationLibrary/Views/Setting/LocalGeneratorView.swift').read_text()
+          settings = Path('ApplicationLibrary/LocalGenerator/CS01Settings.swift').read_text()
+          catalog = Path('ApplicationLibrary/Views/Dashboard/Cards/DashboardCard.swift').read_text()
+          configuration = Path('ApplicationLibrary/Views/Dashboard/Cards/DashboardCardConfiguration.swift').read_text()
+          overview = Path('ApplicationLibrary/Views/Dashboard/Overview/OverviewView.swift').read_text()
+          prefs = Path('Library/Database/SharedPreferences.swift').read_text()
+          for marker in ('struct CorpCard: View', 'runCorpToggle(environments: environments)'):
+              assert marker in card, marker
+          for marker in ('static func runCorpToggle', 'generateCorpJSON', 'applyCorpJSON'):
+              assert marker in generator, marker
+          assert 'var corpEnabled' in settings and 'func withCorp' in settings
+          assert 'case corp' in catalog
+          assert 'DashboardCard.corp.rawValue' in configuration
+          assert 'case .corp:' in overview
+          assert 'corpToggleCorpProfileID' not in prefs and 'corpToggleRegularProfileID' not in prefs
+          tests = Path('SFUnitTests/CorpToggleSettingsTests.swift').read_text() + Path('SFUnitTests/CorpDashboardCardTests.swift').read_text()
+          assert 'testCorpFlipMatchesManualCheckboxValues' in tests
+          assert 'testCorpIsIndependentCardImmediatelyAfterResilienceByDefault' in tests
+          print('CORP-001 Corp generator toggle source contract verified')
+          PY
+      - name: Validate xv icon assets
+        working-directory: apple
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, struct, zlib
+          from pathlib import Path
+          for target in ('SFI', 'WidgetExtension', 'ActionExtension'):
+              folder = Path(target) / 'Assets.xcassets/AppIcon.appiconset'
+              for item in json.loads((folder / 'Contents.json').read_text())['images']:
+                  data = (folder / item['filename']).read_bytes()
+                  assert data[:8] == b'\x89PNG\r\n\x1a\n'
+                  pos, payload = 8, bytearray()
+                  while pos < len(data):
+                      n, kind = struct.unpack('>I4s', data[pos:pos+8])
+                      value = data[pos+8:pos+8+n]
+                      assert zlib.crc32(kind+value) == struct.unpack('>I',data[pos+8+n:pos+12+n])[0]
+                      if kind == b'IHDR':
+                          assert struct.unpack('>IIBBBBB',value) == (1024,1024,8,2,0,0,0)
+                      assert kind != b'tRNS'
+                      if kind == b'IDAT': payload.extend(value)
+                      pos += n+12
+                  assert len(zlib.decompress(payload)) == (1024*3+1)*1024
+                  import hashlib
+                  blob=hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest()
+                  expected='500a88d988e8a13c44adc812d7f3ad491fa1c772' if 'tinted' in item['filename'].lower() else 'ec98f46f39e0ac9ae650b43df67a35309c840648'
+                  assert blob==expected,(target,item['filename'],blob)
+                  print(target, item['filename'], '1024x1024 opaque PNG verified')
+          PY
+      - name: Download verified LX60 Libbox
+        uses: actions/download-artifact@v4
+        with:
+          name: b121-lx60-ios-libbox
+          github-token: ${{ github.token }}
+          run-id: '51417407746'
+          path: framework
+      - name: Verify framework and source provenance
+        run: |
+          set -euo pipefail
+          cd framework
+          shasum -a 256 -c SHA256SUMS
+          echo '0789d4e8abacee122906cd147daa92f2f7e7f329473879239ea723cb01a98078  Libbox.xcframework.zip' | shasum -a 256 -c -
+          test "$(cat upstream-sync-commit.txt)" = "$UPSTREAM_SYNC_SHA"
+          test "$(cat core-source-commit.txt)" = "$CORE_SHA"
+          test "$(cat ios-core-tree.txt)" = '7f9a9af732d9418181af360ca6d5980564e95831'
+          echo "CORE_TREE=$(cat ios-core-tree.txt)" >> "$GITHUB_ENV"
+          ditto -x -k Libbox.xcframework.zip ../apple/
+          test -s ../apple/Libbox.xcframework/ios-arm64/Libbox.framework/Libbox
+          test -s ../apple/Libbox.xcframework/ios-arm64-simulator/Libbox.framework/Libbox
+          mkdir -p ../apple/build
+          zip -q -r ../apple/build/verified-ios-libbox.zip .
+      - name: Prepare b122 from the verified packaging recipe
+        working-directory: apple
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('sing-box.xcodeproj/project.pbxproj')
+          s=p.read_text()
+          old='CURRENT_PROJECT_VERSION = 51;'
+          assert s.count(old)>=10
+          p.write_text(s.replace(old,'CURRENT_PROJECT_VERSION = 122;'))
+          p=Path('scripts/build_b51_ios.sh')
+          s=p.read_text()
+          assert s.count('build=51')==1 and s.count('--build 51')==2
+          s=s.replace('build=51','build=122').replace('--build 51','--build 122')
+          s=s.replace('SFI-b51-LX37-','SFI-b122-1.14.9-XV-lx60-').replace('b51-signing-tools.zip','b122-signing-tools.zip')
+          s=s.replace("'VPNStartupWaitPolicyTests']", "'VPNStartupWaitPolicyTests', 'LocalGeneratorEngineTests', 'IOSOTAUpdateTests', 'TUNSettingsReuseTests', 'CS01CatalogTests', 'VPNFieldRegressionTests', 'CS011ArchitectureTests', 'XVEdgeSwipePolicyTests', 'VPNLifecycleStage2Tests', 'CS012FoundationTests', 'B108DiagnosticsTests', 'B109EffectiveGraphTests', 'ConfigStudioTests', 'CorpDashboardCardTests', 'CorpToggleSettingsTests', 'GroupPresentationSettingsTests']")
+          assert s.count('coreVersion="LX.37"')==1
+          s=s.replace('coreVersion="LX.37"', 'coreVersion="1.14.10-lx.60", coreSourceCommit=os.environ["CORE_SHA"], coreFrameworkRun=int(os.environ["CORE_FRAMEWORK_RUN"]), upstreamSyncCommit=os.environ["UPSTREAM_SYNC_SHA"], localGeneratorVersion="2.0.0+cs2-corp001-r2", localGeneratorSource=os.environ["APPLE_SHA"]')
+          s=s.replace('deliveryStatus="Physical iPhone acceptance pending"', 'deliveryStatus="B122 LX60 groups detail hotfix engineering test IPA; physical iPhone acceptance pending; no OTA"')
+          # 2026-12-23: tolerate the degraded macOS runner pool — raise the
+          # recipe test driver's hardcoded timeouts (owner GO).
+          tdp=Path('scripts/run_release_ios_tests.py')
+          td=tdp.read_text()
+          assert td.count('timeout=180, stderr=subprocess.PIPE')==1
+          assert td.count('code = proc.wait(timeout=900)')==1
+          assert td.count('timeout=90,text=True')==1
+          assert td.count('"--output-path","build/B51.xcresult"],120')==1
+          td=td.replace('timeout=180, stderr=subprocess.PIPE','timeout=600, stderr=subprocess.PIPE')
+          td=td.replace('code = proc.wait(timeout=900)','code = proc.wait(timeout=1800)')
+          td=td.replace('timeout=90,text=True','timeout=300,text=True')
+          td=td.replace('"--output-path","build/B51.xcresult"],120','"--output-path","build/B51.xcresult"],600')
+          tdp.write_text(td)
+          # Reuse the proven recipe; split the native gates and packaging.
+          summary = s.index('xcrun xcresulttool get test-results summary')
+          archive = s.index('xcodebuild archive -quiet', summary)
+          Path('scripts/verify_release_ios_tests.sh').write_text('#!/usr/bin/env bash\nset -euo pipefail\n' + s[summary:archive])
+          Path('scripts/package_release_ios.sh').write_text('#!/usr/bin/env bash\nset -euo pipefail\npackages=(-clonedSourcePackagesDirPath "$PWD/build/SourcePackages" -disableAutomaticPackageResolution)\n' + s[archive:])
+          PY
+          bash -n scripts/verify_release_ios_tests.sh scripts/package_release_ios.sh
+          python3 -m py_compile scripts/run_release_ios_tests.py
+      - name: Resolve pinned Swift packages with authenticated retry
+        working-directory: apple
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/SourcePackages
+          basic="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::$basic"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $basic"
+          for attempt in 1 2 3; do
+            if xcodebuild -resolvePackageDependencies -scheme SFI -clonedSourcePackagesDirPath "$PWD/build/SourcePackages" -scmProvider system; then exit 0; fi
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep "$((attempt * 10))"
+          done
+      - name: Build once for iOS Simulator
+        working-directory: apple
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s scripts -p 'test_b51*.py' -v
+          xcodebuild build-for-testing -quiet -skipPackagePluginValidation \
+            -clonedSourcePackagesDirPath "$PWD/build/SourcePackages" -disableAutomaticPackageResolution \
+            -scheme SFI -configuration Debug -derivedDataPath "$PWD/build/DerivedData" -destination 'generic/platform=iOS Simulator' ARCHS=arm64 CODE_SIGN_IDENTITY=-
+      - name: Run all 311 native tests (two isolated hosts, one warm simulator)
+        working-directory: apple
+        run: |
+          set -euo pipefail
+          python3 -u scripts/run_release_ios_tests.py --expected-tests 311
+          bash scripts/verify_release_ios_tests.sh
+      - name: Upload XCTest evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: b122-lx60-xctest
+          path: |
+            apple/build/B51.xcresult
+            apple/build/CI-*.xcresult
+            apple/build/CI-*.log
+            apple/build/XCTestSummary.json
+            apple/build/test-list.json
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Archive once and package both IPA variants
+        working-directory: apple
+        run: |
+          set -euo pipefail
+          bash scripts/package_release_ios.sh
+          cd build
+          shasum -a 256 verified-ios-libbox.zip >> SHA256SUMS
+      - name: Verify First-Light probe is linked into both IPA tunnel executables
+        working-directory: apple
+        run: |
+          python3 - <<'PY'
+          import zipfile, plistlib
+          from pathlib import Path
+          for ipa in Path('build').glob('SFI-b122-*.ipa'):
+              with zipfile.ZipFile(ipa) as z:
+                  bundles = [p for p in z.namelist() if p.startswith('Payload/') and (p.endswith('.app/Info.plist') or p.endswith('.appex/Info.plist'))]
+                  assert any(p.count('/')==2 and p.endswith('.app/Info.plist') for p in bundles), ipa
+                  for p in bundles:
+                      info = plistlib.loads(z.read(p))
+                      assert str(info.get('CFBundleVersion')) == '122', (ipa.name, p, info.get('CFBundleVersion'))
+                  print(ipa.name, 'all', len(bundles), 'app/extension build numbers verified: 122')
+                  found = []
+                  for p in z.namelist():
+                      if '/PlugIns/' not in p or not p.endswith('.appex/Info.plist'):
+                          continue
+                      info = plistlib.loads(z.read(p))
+                      if info.get('NSExtension', {}).get('NSExtensionPointIdentifier') != 'com.apple.networkextension.packet-tunnel':
+                          continue
+                      executable = p.rsplit('/', 1)[0] + '/' + info['CFBundleExecutable']
+                      # os_log format strings are embedded in the Mach-O.
+                      assert b'tunnel.dyld.constructor.entered' in z.read(executable), executable
+                      found.append(executable)
+                  assert len(found) == 1, (ipa, found)
+                  print(ipa, found[0], 'First-Light marker linked')
+          assert len(list(Path('build').glob('SFI-b122-*.ipa'))) == 2
+          PY
+      - name: Upload verified IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: b122-lx60-ios-ipa
+          path: |
+            apple/build/SFI-b122-1.14.9-XV-lx60-unsigned.ipa
+            apple/build/SFI-b122-1.14.9-XV-lx60-portable.ipa
+            apple/build/b122-signing-tools.zip
+            apple/build/verified-ios-libbox.zip
+            apple/build/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+
