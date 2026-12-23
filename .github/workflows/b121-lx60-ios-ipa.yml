@@ -96,7 +96,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: 6c9f2cc8f0e18705f5fa5249c320db7a60ef2f35
+          ref: ${{ env.CORE_SHA }}
           fetch-depth: 1
           submodules: recursive
           persist-credentials: false
