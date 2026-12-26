@@ -157,7 +157,7 @@ jobs:
   build:
     needs: [verify-core, verify-settings]
     env:
-      CORE_FRAMEWORK_RUN: ${{ env.GATE_RUN }}
+      CORE_FRAMEWORK_RUN: '51964636048'
     runs-on: xcode-27
     timeout-minutes: 150
     steps:
