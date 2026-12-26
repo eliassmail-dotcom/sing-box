@@ -1,0 +1,78 @@
+name: B124 independent differential audit
+on:
+  push:
+    branches: [audit/b124-lx60-wire]
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      GOFLAGS: '-mod=readonly'
+      OLD: 08d8b23e1d39e6070cec37c5791d12766f64eeca
+      BROKEN: fd7610e083f61a9083ff8669a58155bf60c64098
+      FIXED: 6973b20c89622aa65a6b585a68f72e60c68773ac
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Inventory every source delta and changed test
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/proof"
+          p="$RUNNER_TEMP/proof"
+          git diff --exit-code "$FIXED" HEAD -- ':!.github/workflows/b124-wire-audit.yml' ':!daemon/b124_wire_audit_yc_test.go'
+          git diff --name-status "$OLD" "$BROKEN" > "$p/b120-to-b123.tsv"
+          git diff --numstat "$BROKEN" "$FIXED" > "$p/b123-to-b124.tsv"
+          git diff --stat "$OLD" "$BROKEN" -- protocol/group protocol/chain common/urltest experimental/libbox daemon | tail -1
+          git diff -U0 "$OLD" "$BROKEN" -- '*.go' | grep -E '^[-+]func ' > "$p/symbols.diff"
+          git diff -U0 "$OLD" "$BROKEN" -- '*_test.go' | grep -E '^-func Test' > "$p/removed-tests.txt" || :
+          wc -l "$p/"*
+          gofmt -w daemon/b124_wire_audit_yc_test.go
+          git diff --exit-code -- daemon/b124_wire_audit_yc_test.go
+          git submodule status
+      - name: Reproduce actual B123 defects against original product files
+        run: |
+          set -euo pipefail
+          p="$RUNNER_TEMP/proof"
+          git restore --source="$BROKEN" -- daemon/started_service.go daemon/started_service_command_lx.go daemon/started_service_command_lx_stub.go
+          git diff --exit-code "$BROKEN" -- daemon ':!daemon/b124*test.go'
+          tags="$(sed -n 's/^LX_TAGS ?= //p' Makefile.lx)"
+          AUDIT_BASELINE=123 go test -count=1 -race -v -timeout=4m -ldflags '-checklinkname=0' -tags "$tags" ./daemon/ -run '^TestB124WireAudit$' | tee "$p/wire-b123.log"
+          test "$(grep -c 'B123 defect reproduced:' "$p/wire-b123.log")" = 2
+          git restore --source="$FIXED" -- daemon/started_service.go daemon/started_service_command_lx.go daemon/started_service_command_lx_stub.go
+          git diff --exit-code
+      - name: Verify B124 full and lean contracts over local gRPC
+        run: |
+          set -euo pipefail
+          p="$RUNNER_TEMP/proof"
+          tags="$(sed -n 's/^LX_TAGS ?= //p' Makefile.lx)"
+          go test -count=3 -race -v -timeout=6m -ldflags '-checklinkname=0' -tags "$tags" ./daemon/ -run '^TestB124WireAudit$' | tee "$p/wire-b124.log"
+          test "$(grep -c 'B124 stream/pull/detail' "$p/wire-b124.log")" = 6
+      - name: Chain rewriting, detours, forced reuse, URLTest policies, cycle and priority
+        run: |
+          set -euo pipefail
+          p="$RUNNER_TEMP/proof"
+          tags="$(sed -n 's/^LX_TAGS ?= //p' Makefile.lx)"
+          go test -count=1 -race -v -timeout=12m -ldflags '-checklinkname=0' -tags "$tags" ./protocol/chain/... ./protocol/group/... ./common/urltest/... ./experimental/libbox/... ./daemon/... > "$RUNNER_TEMP/cases" 2>&1 || { grep -E 'FAIL|panic|Error:|^#' "$RUNNER_TEMP/cases" | tail -50; exit 1; }
+          grep -E '^(--- (PASS|SKIP|FAIL): |ok[[:space:]])' "$RUNNER_TEMP/cases" > "$p/audit-cases.log"
+          grep -E '^(ok[[:space:]]|--- SKIP: |--- PASS: Test(Rewrite|DetourPath|PriorityFallback|LXCycle|B124|B101Cycle))' "$p/audit-cases.log"
+          grep -q '^--- PASS: TestRewrite' "$p/audit-cases.log"
+          grep -q '^--- PASS: TestLXCycle' "$p/audit-cases.log"
+          grep -q '^--- PASS: TestPriorityFallback' "$p/audit-cases.log"
+          go mod verify
+          git diff --exit-code
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: b124-audit
+          path: ${{ runner.temp }}/proof/
+          retention-days: 14
+          if-no-files-found: error
