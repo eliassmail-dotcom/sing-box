@@ -1,0 +1,48 @@
+name: B124 guarded queue check libbox
+on:
+  push:
+    branches: [ci/b124-queue-libbox]
+    paths: ['.github/workflows/b124-queue-libbox.yml']
+permissions:
+  actions: write
+concurrency:
+  group: b124-queue-libbox
+  cancel-in-progress: false
+jobs:
+  check:
+    if: github.repository == 'eliassmail-dotcom/sing-box' && github.ref == 'refs/heads/ci/b124-queue-libbox'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Recheck only B124 unassigned Xcode job before cancellation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, datetime, time, subprocess
+          path = "repos/eliassmail-dotcom/sing-box/actions/runs/51964636048"
+          def read(suffix=""):
+              return json.loads(subprocess.check_output(["gh","api",path+suffix]))
+          def target():
+              run = read()
+              if (run['head_sha'],run['head_branch']) != ('6973b20c89622aa65a6b585a68f72e60c68773ac','fix/b124-lx60-core') or run['status'] not in ['queued','in_progress','waiting','pending']: return None
+              jobs = read("/jobs?filter=latest")["jobs"]
+              pending = [j for j in jobs if j["status"] != "completed"]
+              if len(pending)!=1: return None
+              j = pending[0]
+              if (j["name"] != "libbox" or j["status"]!="queued" or j.get("runner_id") or j.get("runner_name") or
+                  j.get("labels")!=["xcode-27"] or j.get("steps") or j["head_sha"]!=run["head_sha"]): return None
+              return j
+          j=target()
+          if not j:
+              print("Not queued without runner; no action.")
+              quit()
+          age=time.time()-datetime.datetime.fromisoformat(j["created_at"].replace("Z","+00:00")).timestamp()
+          time.sleep(max(1,61-age))
+          latest=target()
+          if latest and latest["id"]==j["id"]:
+              print("Cancelling only queued unassigned B124 job",j["id"])
+              subprocess.run(["gh","api","--method","POST",path+"/cancel"],check=True)
+          else: print("Assignment or attempt changed; no action.")
+          PY
