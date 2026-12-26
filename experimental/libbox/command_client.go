@@ -42,6 +42,7 @@ type CommandClientOptions struct {
 	DNSIncludeAnswers bool // SPEC 018 — attach full response.Answer per DNS event (CNAME chain)
 	// lx:end dns
 	StructuredLog bool // lx: SPEC 192 — CommandLog gives each line as separate values, see LogEntry
+	FullGroups    bool // lx: opt in to an authoritative group graph
 }
 
 func (o *CommandClientOptions) AddCommand(command int32) {
@@ -529,17 +530,34 @@ func (c *CommandClient) handleStatusStream(client daemon.StartedServiceClient, c
 }
 
 func (c *CommandClient) handleGroupStream(client daemon.StartedServiceClient, ctx context.Context) {
+	if c.options.FullGroups {
+		ctx = fullGroupsContextYC(ctx)
+	}
 	stream, err := client.SubscribeGroups(ctx, &emptypb.Empty{})
 	if err != nil {
 		c.handler.Disconnected(E.Cause(err, "subscribe groups").Error())
 		return
 	}
 
+	var header metadata.MD
+	if c.options.FullGroups {
+		header, err = stream.Header()
+		if err != nil {
+			c.handler.Disconnected(E.Cause(err, "groups stream header").Error())
+			return
+		}
+	}
 	for {
 		groups, err := stream.Recv()
 		if err != nil {
 			c.handler.Disconnected(E.Cause(err, "groups stream recv").Error())
 			return
+		}
+		if c.options.FullGroups {
+			if err = completeGroupsYC(ctx, client, groups, header); err != nil {
+				c.handler.Disconnected(E.Cause(err, "incomplete group snapshot").Error())
+				return
+			}
 		}
 		c.handler.WriteGroups(outboundGroupIteratorFromGRPC(groups))
 	}

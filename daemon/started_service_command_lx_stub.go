@@ -32,6 +32,12 @@ func (s *StartedService) GetGroup(ctx context.Context, request *GetGroupRequest)
 	return nil, status.Error(codes.Unimplemented, "GetGroup is not included in this build, rebuild with -tags with_lx_command")
 }
 
+const enableNextNodeYC = false
+
+func acceptFullGroupsYC(context.Context) bool { return false }
+
+func (s *StartedService) groupSnapshotYC(bool) *Groups { return s.readGroupListLx() }
+
 // readGroupListLx is the list of SubscribeGroups. Without with_lx_command there is no
 // GetGroup, so the list stays the full one (SPEC 168 §7).
 func (s *StartedService) readGroupListLx() *Groups {

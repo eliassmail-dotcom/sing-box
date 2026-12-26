@@ -25,6 +25,7 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
@@ -430,9 +431,33 @@ func (s *StartedService) GetGroups(ctx context.Context, empty *emptypb.Empty) (*
 		s.serviceAccess.RUnlock()
 		return nil, status.Error(codes.FailedPrecondition, "service is not started")
 	}
-	groups := s.readGroupListLx()
+	groups := s.groupSnapshotYC(acceptFullGroupsYC(ctx))
 	s.serviceAccess.RUnlock()
 	return groups, nil
+}
+
+const enableNextNodeYC = true
+
+// Keep SPEC 168 lean by default. Local clients needing the entire graph can
+// request the already constructed, untrimmed snapshot under a single lock.
+func acceptFullGroupsYC(ctx context.Context) bool {
+	values := metadata.ValueFromIncomingContext(ctx, "x-yc-full-groups")
+	if len(values) != 1 || values[0] != "1" {
+		return false
+	}
+	_ = grpc.SetHeader(ctx, metadata.Pairs("x-yc-full-groups", "1"))
+	return true
+}
+
+func (s *StartedService) groupSnapshotYC(full bool) *Groups {
+	if !full {
+		return s.readGroupListLx()
+	}
+	groups := s.readGroups()
+	for _, g := range groups.Group {
+		s.fillGroupCountsLx(g)
+	}
+	return groups
 }
 
 // groupListItemsLx is the most items a group carries in the lean list.
@@ -510,7 +535,7 @@ func (s *StartedService) GetGroup(ctx context.Context, request *GetGroupRequest)
 	if s.serviceStatus.Status != ServiceStatus_STARTED {
 		return nil, status.Error(codes.FailedPrecondition, "service is not started")
 	}
-	for _, g := range s.readGroups().Group {
+	for _, g := range s.readGroupsForTagYC(request.Tag).Group {
 		if g.Tag == request.Tag {
 			s.fillGroupCountsLx(g)
 			return g, nil

@@ -546,12 +546,13 @@ func (s *StartedService) SubscribeGroups(empty *emptypb.Empty, server grpc.Serve
 		return err
 	}
 	defer s.serviceStatusObserver.UnSubscribe(statusSubscription)
+	full := acceptFullGroupsYC(server.Context()) // lx: opt-in, negotiated once per stream
 	var lastSendTime time.Time
 	for {
 		s.serviceAccess.RLock()
 		var groups *Groups
 		if s.serviceStatus.Status == ServiceStatus_STARTED {
-			groups = s.readGroupListLx() // lx: SPEC 168 §6.1 — the lean list
+			groups = s.groupSnapshotYC(full) // lx: SPEC 168 §6.1 by default
 		} else {
 			groups = &Groups{}
 		}
@@ -605,11 +606,18 @@ func (s *StartedService) SubscribeGroups(empty *emptypb.Empty, server grpc.Serve
 }
 
 func (s *StartedService) readGroups() *Groups {
+	return s.readGroupsForTagYC("")
+}
+
+func (s *StartedService) readGroupsForTagYC(only string) *Groups {
 	historyStorage := s.instance.urlTestHistoryStorage
 	boxService := s.instance
 	outbounds := boxService.outboundManager.Outbounds()
 	var iGroups []adapter.OutboundGroup
 	for _, it := range outbounds {
+		if only != "" && it.Tag() != only {
+			continue
+		}
 		if group, isGroup := it.(adapter.OutboundGroup); isGroup {
 			iGroups = append(iGroups, group)
 		}
@@ -774,7 +782,11 @@ func (s *StartedService) URLTest(ctx context.Context, request *URLTestRequest) (
 	urlTest, isURLTest := outbound.(*group.URLTest)
 	outboundGroup, isOutboundGroup := outbound.(adapter.OutboundGroup)
 	if isURLTest {
-		go urlTest.CheckOutbounds()
+		go func() {
+			urlTest.CheckOutbounds()
+			// lx: the batch notifies before the run gate clears check_running.
+			historyStorage.NotifyUpdated()
+		}()
 	} else if isOutboundGroup {
 		outbounds := common.FilterNotNil(common.Map(outboundGroup.All(), func(it string) adapter.Outbound {
 			itOutbound, _ := boxService.outboundManager.Outbound(it)
@@ -808,6 +820,18 @@ func (s *StartedService) SelectOutbound(ctx context.Context, request *SelectOutb
 	if !isLoaded {
 		return nil, status.Error(codes.NotFound, "selector not found: "+request.GroupTag)
 	}
+	// lx:begin lx_command
+	if enableNextNodeYC && request.OutboundTag == group.LXNextNodeTag {
+		urlTest, ok := outboundGroup.(*group.URLTest)
+		if !ok {
+			return nil, status.Error(codes.InvalidArgument, "next-node command requires a URLTest group")
+		}
+		if _, err := urlTest.CycleNode(); err != nil {
+			return nil, status.Error(codes.FailedPrecondition, err.Error())
+		}
+		return &emptypb.Empty{}, nil
+	}
+	// lx:end lx_command
 	selector, isSelector := outboundGroup.(*group.Selector)
 	if !isSelector {
 		return nil, status.Error(codes.InvalidArgument, "outbound is not a selector: "+request.GroupTag)

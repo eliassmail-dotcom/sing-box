@@ -1,0 +1,140 @@
+name: B124 LX60 corrective core regression
+on:
+  push:
+    branches: [fix/b124-lx60-core]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: yc-b124-lx60-core
+  cancel-in-progress: true
+env:
+  CORE_SHA: ${{ github.sha }}
+  UPSTREAM_SYNC_SHA: 441a445bf73c86437e190bf23faeeafc1b4316a4
+  APPLE_TAGS: with_gvisor,with_quic,with_wireguard,with_utls,with_naive_outbound,http2legacy,badlinkname,tfogo_checklinkname0,with_xhttp,with_awg,with_lx_command,with_lx_chain,with_lx_idle_suspend,with_openvpn,with_openconnect,with_trusttunnel,with_lx_impair,with_tailscale,ts_omit_logtail,ts_omit_ssh,ts_omit_drive,ts_omit_taildrop,ts_omit_webclient,ts_omit_doctor,ts_omit_capture,ts_omit_kube,ts_omit_aws,ts_omit_synology,ts_omit_bird,with_dhcp,grpcnotrace,with_clash_api
+jobs:
+  verify:
+    env:
+      GOFLAGS: '-mod=readonly'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Verify formatting of the merge result
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=fd7610e083f61a9083ff8669a58155bf60c64098
+          git merge-base --is-ancestor "$base" HEAD
+          git diff --shortstat 08d8b23e1d39e6070cec37c5791d12766f64eeca "$base"
+          git diff --submodule=short 08d8b23e1d39e6070cec37c5791d12766f64eeca "$base" -- .gitmodules
+          git grep -nE '\.(GetGroups|SubscribeGroups|GetGroup)\(' -- '*.go' ':!*pb.go' ':!*_test.go'
+          mapfile -t files < <(git diff --diff-filter=ACM --name-only "$base" HEAD -- '*.go')
+          if (("${#files[@]}")); then
+            gofmt -d "${files[@]}"
+            test -z "$(gofmt -l "${files[@]}")"
+          fi
+      - name: Native regression using production tags
+        shell: bash
+        run: |
+          set -euo pipefail
+          tags="$(sed -n 's/^LX_TAGS ?= //p' Makefile.lx)"
+          test -n "$tags"
+          go test -race -v -count=1 -timeout=8m -ldflags '-checklinkname=0' -tags "$tags" ./daemon/ ./experimental/libbox/ -run '^TestB124' | tee "$RUNNER_TEMP/b124-tests"
+          grep -q '^--- PASS: TestB124ProbeSnapshotAndCycle ' "$RUNNER_TEMP/b124-tests"
+          grep -q '^--- PASS: TestB124LibboxSnapshot ' "$RUNNER_TEMP/b124-tests"
+          go test -race -count=1 -timeout=20m -ldflags '-checklinkname=0' -tags "$tags" ./common/urltest/... ./protocol/group/... ./route/... ./daemon/... ./experimental/libbox/... ./experimental/clashapi/... ./dns/... ./protocol/tailscale/... ./protocol/wireguard/... ./transport/wireguard/... ./protocol/masque/... ./common/tls/... ./common/lxsniffguard/... ./transport/v2rayhttp/... ./transport/v2raygrpclite/... ./protocol/impair/...
+          go test -race -count=20 -timeout=10m -ldflags '-checklinkname=0' -tags "$tags" ./protocol/group/ -run '^(TestB105|TestOrdered_F4|TestRRCov_fillKeepsTheSlotOfAnAnswerOfTheBatch)'
+          go test -race -count=20 -timeout=5m -ldflags '-checklinkname=0' -tags "$tags" ./dns/transport/ -run '^TestLxUDP(Reset|Close)UnderInFlightQuery$'
+          go test -count=1 -timeout=5m -ldflags '-checklinkname=0' -tags "$tags" ./daemon/ -run '^TestB105'
+          go test -race -count=20 -timeout=5m -ldflags '-checklinkname=0' -tags "$tags" ./transport/v2rayhttp/ -run '^TestB107'
+          go test -race -count=10 -timeout=5m -ldflags '-checklinkname=0' -tags "$tags" ./protocol/wireguard/ -run '^TestManagerStart_rebuildWaitingOnBudget$'
+          go test -race -count=1 -timeout=5m -ldflags '-checklinkname=0' -tags "$tags" ./protocol/openvpn/...
+          go test -race -count=3 -timeout=5m -ldflags '-checklinkname=0' -tags "$tags" ./route/ -run '^TestLxHalfClose'
+          go test -race -count=1 -timeout=10m -ldflags '-checklinkname=0' -tags "$tags,with_lx_idle_suspend" ./route/... ./protocol/wireguard/... ./transport/wireguard/...
+          go mod verify
+          git diff --exit-code
+
+  libbox:
+    needs: verify
+    runs-on: xcode-27
+    timeout-minutes: 75
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.CORE_SHA }}
+          fetch-depth: 1
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Require exact compatible ARM64 Xcode and iOS SDK for Libbox
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test -d /Applications/Xcode_27.1.app/Contents/Developer
+          export DEVELOPER_DIR=/Applications/Xcode_27.1.app/Contents/Developer
+          xcodebuild -version
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.1
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+      - name: Verify reviewed LX60 source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CORE_SHA"
+          test "$(cat go.version)" = "go1.27.5"
+          git rev-parse HEAD^{tree} > "$RUNNER_TEMP/ios-core-tree.txt"
+      - name: Compile with production Apple tags
+        shell: bash
+        env:
+          GOFLAGS: -mod=readonly
+        run: |
+          set -euxo pipefail
+          go build -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./...
+      - name: Darwin core regression with production Apple tags
+        shell: bash
+        env:
+          GOFLAGS: -mod=readonly
+        run: |
+          set -euxo pipefail
+          go test -race -count=1 -timeout=30m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./common/tls/... ./common/urltest/... ./protocol/group/... ./dns/... ./transport/wireguard/... ./experimental/libbox/...
+          go test -race -count=20 -timeout=10m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./protocol/group/ -run '^(TestB105|TestRRCov_fillKeepsTheSlotOfAnAnswerOfTheBatch)'
+          go test -race -count=20 -timeout=5m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./dns/transport/ -run '^TestLxUDP(Reset|Close)UnderInFlightQuery$'
+          go test -race -count=20 -timeout=5m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./transport/v2rayhttp/ -run '^TestB107'
+          go test -race -v -count=1 -timeout=5m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./daemon/ -run '^TestB124'
+          go mod verify
+          git diff --exit-code
+      - name: Build device and simulator Libbox
+        shell: bash
+        run: |
+          set -euxo pipefail
+          .github/patch_go_for_ios.sh
+          make lib_install
+          export PATH="$PATH:$(go env GOPATH)/bin"
+          go run ./cmd/internal/build_libbox -target apple -platform ios/arm64,iossimulator/arm64
+          test -s Libbox.xcframework/ios-arm64/Libbox.framework/Libbox
+          test -s Libbox.xcframework/ios-arm64-simulator/Libbox.framework/Libbox
+          mkdir -p dist
+          ditto -c -k --sequesterRsrc --keepParent Libbox.xcframework dist/Libbox.xcframework.zip
+          cp "$RUNNER_TEMP/ios-core-tree.txt" dist/
+          printf '%s\n' "$UPSTREAM_SYNC_SHA" > dist/upstream-sync-commit.txt
+          printf '%s\n' "$CORE_SHA" > dist/core-source-commit.txt
+          (cd dist && shasum -a 256 Libbox.xcframework.zip > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: b124-lx60-ios-libbox
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
