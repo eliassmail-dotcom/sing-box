@@ -74,12 +74,17 @@ func TestClientInfoMergesProvidersInPriorityOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	info.leaseFiles = []string{leases}
+	// lx: multiline composite literals directly in a multi-value return are
+	// formatted differently by gofmt 1.26 (the b124 gate pin) and 1.27.5
+	// (go.version, lx-ci) — hoisted maps keep both formatters in agreement.
+	leaseMACs := map[netip.Addr]net.HardwareAddr{
+		mustAddr(t, "192.168.20.238"): mustMAC(t, "be:ab:bd:ec:70:40"),
+	}
+	leaseNames := map[netip.Addr]string{
+		mustAddr(t, "192.168.20.238"): "iPhone-Vasya",
+	}
 	info.loadLeases = func([]string) (map[netip.Addr]net.HardwareAddr, map[netip.Addr]string, map[string]string) {
-		return map[netip.Addr]net.HardwareAddr{
-			mustAddr(t, "192.168.20.238"): mustMAC(t, "be:ab:bd:ec:70:40"),
-		}, map[netip.Addr]string{
-			mustAddr(t, "192.168.20.238"): "iPhone-Vasya",
-		}, nil
+		return leaseMACs, leaseNames, nil
 	}
 	// ARP reports the bridge...
 	info.enrichARP = func(clients map[string]*clientEntry) bool {
