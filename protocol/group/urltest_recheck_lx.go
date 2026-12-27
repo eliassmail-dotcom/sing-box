@@ -24,7 +24,9 @@ package group
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -292,7 +294,7 @@ func (g *URLTestGroup) recheckDue() {
 		if series.due().After(now) {
 			continue
 		}
-		if skipAll || g.memberRecord(series.member) != nil || mode.recheckSkip(series.member) {
+		if skipAll || g.history.LoadURLTestHistory(RealTag(series.member, N.NetworkTCP)) != nil || mode.recheckSkip(series.member) {
 			delete(book.series, tag) // answered meanwhile, or no recheck here (K3, K5)
 			continue
 		}
@@ -305,7 +307,7 @@ func (g *URLTestGroup) recheckDue() {
 	// The order of the list, not of the map.
 	ordered := make([]adapter.Outbound, 0, len(members))
 	for _, member := range g.outbounds {
-		if containsOutbound(members, member) {
+		if slices.Contains(members, member) {
 			ordered = append(ordered, member)
 		}
 	}
@@ -322,9 +324,9 @@ func (g *URLTestGroup) recheckDue() {
 		if !has {
 			continue // ended by its probe: an ordinary death
 		}
-		if g.memberRecord(member) != nil {
+		if record := g.history.LoadURLTestHistory(RealTag(member, N.NetworkTCP)); record != nil {
 			delete(book.series, tag)
-			g.logger.Info("urltest: ", g.groupTag, " ", tag, " is ready: ", g.memberStateLx(member))
+			g.logger.Info("urltest: ", g.groupTag, " ", tag, " is ready: ", fmt.Sprintf("%dms", record.Delay))
 			continue
 		}
 		// Not ready again: the first step still ahead; the overdue ones merged
@@ -354,68 +356,14 @@ type rechecker interface {
 
 func (p *fastestPolicy) recheckSkip(member adapter.Outbound) bool { return false }
 
-// recheckRun probes the members only. A selection without history or bad moves by
-// S2; a selection alive and good moves only to a rechecked member that is faster
-// than it by more than the tolerance (K5, I16).
+// recheckRun probes the members only, then the common YC selection update
+// (performSelectionUpdate) revises the selection by the rules of the mode,
+// keeping the priority tiers and guards of B124.
 func (p *fastestPolicy) recheckRun(ctx context.Context, members []adapter.Outbound) {
 	p.g.probeNow(withSingleRequestLx(ctx), members...)
-	p.g.reselectLost()
-	p.g.recheckSelect(members)
-}
-
-// recheckSelect moves the selection of a network that is alive and good to the
-// fastest of members that answered, is good, declares the network and is faster
-// than the selection by more than the tolerance. No other member is compared.
-func (g *URLTestGroup) recheckSelect(members []adapter.Outbound) {
-	var moved bool
-	now := time.Now()
-	g.updateAccess.Lock()
-	for _, network := range urgentNetworks {
-		selected := g.selectedFor(network)
-		if selected == nil {
-			continue
-		}
-		current := g.memberRecord(selected)
-		if current == nil || g.memberPenalty(selected) >= penaltyBad {
-			continue // reselectLost found nobody to move to
-		}
-		var (
-			best  adapter.Outbound
-			delay uint16
-		)
-		for _, member := range members {
-			if member == selected || !supportsNetwork(member, network) {
-				continue
-			}
-			record := g.memberRecord(member)
-			if record == nil || g.penaltyAt(RealTag(member, N.NetworkTCP), now) >= penaltyBad {
-				continue
-			}
-			if uint32(record.Delay)+uint32(g.tolerance) >= uint32(current.Delay) {
-				continue
-			}
-			if best == nil || record.Delay < delay {
-				best, delay = member, record.Delay
-			}
-		}
-		if best == nil {
-			continue
-		}
-		if network == N.NetworkUDP {
-			g.selectedOutboundUDP.Store(best)
-		} else {
-			g.selectedOutboundTCP.Store(best)
-		}
-		g.logSwitchLx(network, selected, best)
-		moved = true
+	if p.g.performSelectionUpdate(false) {
+		p.g.history.NotifyUpdated()
 	}
-	g.updateAccess.Unlock()
-	if !moved {
-		return
-	}
-	g.interruptGroup.Interrupt(g.interruptExternalConnections)
-	invalidateReachability(g.ctx)
-	g.history.NotifyUpdated()
 }
 
 // --- hold ------------------------------------------------------------------------
@@ -425,7 +373,9 @@ func (g *URLTestGroup) recheckSelect(members []adapter.Outbound) {
 // good one (H1).
 func (p *holdPolicy) recheckRun(ctx context.Context, members []adapter.Outbound) {
 	p.g.probeNow(withSingleRequestLx(ctx), members...)
-	p.g.reselectLost()
+	if p.g.performSelectionUpdate(false) {
+		p.g.history.NotifyUpdated()
+	}
 }
 
 // --- failover --------------------------------------------------------------------
@@ -487,7 +437,7 @@ func (p *balancerPolicy) recheckRun(ctx context.Context, members []adapter.Outbo
 			}
 			g.logger.Debug("outbound ", member.Tag(), " available: ", result.delay, "ms")
 			g.history.StoreURLTestHistory(leaf, &adapter.URLTestHistory{Time: time.Now(), Delay: result.delay})
-			g.rrFillOnAlive(nil, member.Tag())
+			g.rrFillOnAliveBatchLx(nil, member.Tag())
 		}()
 	}
 	wait.Wait()

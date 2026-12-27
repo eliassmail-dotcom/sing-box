@@ -1,7 +1,6 @@
 package urltest
 
 import (
-	"maps"
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
@@ -61,7 +60,8 @@ func (s *HistoryStorage) StoreURLTestHistoryIfNewerYC(tag string, history *adapt
 // of a deleted tag alone when it was stored after failedAt[tag], in one step
 // under the storage lock; a tag with no time in failedAt is deleted. lx: SPEC
 // 019 — a batch erases at its end what failed in it, and another group may have
-// measured the node after that.
+// measured the node after that. The stored side keeps the newer record
+// too, and both sides maintain variationYC.
 func (s *HistoryStorage) UpdateURLTestHistoryKeepNewerLx(stored map[string]*adapter.URLTestHistory, deleted []string, failedAt map[string]time.Time) {
 	s.access.Lock()
 	defer s.access.Unlock()
@@ -72,6 +72,13 @@ func (s *HistoryStorage) UpdateURLTestHistoryKeepNewerLx(stored map[string]*adap
 			}
 		}
 		delete(s.delayHistory, tag)
+		delete(s.variationYC, tag)
 	}
-	maps.Copy(s.delayHistory, stored)
+	for tag, history := range stored {
+		if old := s.delayHistory[tag]; old != nil && old.Time.After(history.Time) {
+			continue
+		}
+		s.observeLatencyYC(tag, history)
+		s.delayHistory[tag] = history
+	}
 }

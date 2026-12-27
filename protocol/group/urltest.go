@@ -179,6 +179,7 @@ func (s *URLTest) InterfaceUpdated(ctx context.Context) {
 	}
 	group.penaltyResetAllYC()       // SPEC168 N3: do not carry a previous network's penalties
 	group.runs.noteSignals(signals) // N1: the runs started before this signal answer no request
+	group.rechecks.clear(signals)   // SPEC 019, K6: drop stale recheck series from the previous network
 	if group.pause.IsDevicePaused() || group.pause.IsNetworkPaused() {
 		return
 	}
