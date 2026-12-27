@@ -25,7 +25,7 @@ type clientConn struct {
 	writer io.Writer
 	c      net.Conn
 
-	state clientState
+	state        clientState
 	handshakeErr error
 
 	handshakeLock   sync.Mutex
@@ -76,8 +76,15 @@ func newClientConn(c net.Conn, profiles []loginProfile, password string, rsaPubl
 func (c *clientConn) handshake() (resultErr error) {
 	c.handshakeLock.Lock()
 	defer c.handshakeLock.Unlock()
-	if c.handshakeErr != nil { return c.handshakeErr }
-	defer func(){ if resultErr != nil { c.handshakeErr = resultErr; _ = c.Close() } }()
+	if c.handshakeErr != nil {
+		return c.handshakeErr
+	}
+	defer func() {
+		if resultErr != nil {
+			c.handshakeErr = resultErr
+			_ = c.Close()
+		}
+	}()
 
 	if c.state != clientStateHandshake {
 		return nil

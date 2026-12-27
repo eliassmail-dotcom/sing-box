@@ -17,7 +17,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-
 )
 
 type table struct {
@@ -28,9 +27,9 @@ type table struct {
 
 var (
 	basePatternsOnce sync.Once
-	basePatterns [][][4]byte
-	baseDecode map[uint32]uint16
-	basePatternsErr error
+	basePatterns     [][][4]byte
+	baseDecode       map[uint32]uint16
+	basePatternsErr  error
 )
 
 type byteLayout struct {

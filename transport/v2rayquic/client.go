@@ -11,8 +11,8 @@ import (
 	"github.com/sagernet/quic-go"
 	"github.com/sagernet/quic-go/http3"
 	"github.com/sagernet/sing-box/adapter"
-	"github.com/sagernet/sing-box/common/tls"
 	"github.com/sagernet/sing-box/common/finalmask"
+	"github.com/sagernet/sing-box/common/tls"
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing-quic"
@@ -29,7 +29,7 @@ type Client struct {
 	serverAddr M.Socksaddr
 	tlsConfig  tls.Config
 	quicConfig *quic.Config
-	udpMask *finalmask.UDPChain
+	udpMask    *finalmask.UDPChain
 	quicParams *finalmask.QUICParams
 	connAccess sync.Mutex
 	conn       common.TypedValue[*clientConnection]
@@ -82,12 +82,16 @@ func (c *clientConnection) markClosedLocked() bool {
 
 func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, options option.V2RayQUICOptions, tlsConfig tls.Config) (adapter.V2RayClientTransport, error) {
 	mask, err := finalmask.NewUDPChain(options.FinalMaskUDP)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	quicConfig := &quic.Config{
 		DisablePathMTUDiscovery: !C.IsLinux && !C.IsWindows,
 	}
-	params, err := finalmask.CompileQUICParams(options.QUICParams,quicConfig)
-	if err != nil { return nil, err }
+	params, err := finalmask.CompileQUICParams(options.QUICParams, quicConfig)
+	if err != nil {
+		return nil, err
+	}
 	if len(tlsConfig.NextProtos()) == 0 {
 		tlsConfig.SetNextProtos([]string{http3.NextProtoH3})
 	}
@@ -97,7 +101,7 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 		serverAddr: serverAddr,
 		tlsConfig:  tlsConfig,
 		quicConfig: quicConfig,
-		udpMask: mask,
+		udpMask:    mask,
 		quicParams: params,
 	}, nil
 }
@@ -121,11 +125,13 @@ func (c *Client) offer() (*clientConnection, error) {
 }
 
 func (c *Client) offerNew() (*clientConnection, error) {
-	udpConn, err := c.udpMask.DialCarrier(c.ctx,c.dialer,c.serverAddr)
+	udpConn, err := c.udpMask.DialCarrier(c.ctx, c.dialer, c.serverAddr)
 	if err != nil {
 		return nil, err
 	}
-	if c.udpMask != nil { udpConn = c.udpMask.WrapConnected(udpConn) }
+	if c.udpMask != nil {
+		udpConn = c.udpMask.WrapConnected(udpConn)
+	}
 	quicConn, err := qtls.Dial(c.ctx, c.quicParams.WrapCarrier(udpConn), c.tlsConfig, c.quicConfig)
 	if err != nil {
 		udpConn.Close()
