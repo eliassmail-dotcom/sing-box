@@ -85,6 +85,7 @@ type lxURLTestGroup struct {
 	penalties           ycPenaltyBook
 	forcedRetestRunning atomic.Bool
 	lastForcedRetest    common.TypedValue[time.Time]
+	rechecks            recheckBook // SPEC 019, K2 - the series of the members that were not ready
 }
 
 // --- URLTest ---------------------------------------------------------------------
@@ -362,7 +363,8 @@ func (g *URLTestGroup) testNodes(ctx context.Context, outbounds []adapter.Outbou
 	defer g.rrBatchEnd(batch)
 	ctx = withProbeAlive(ctx, g.probeHook(batch))
 	ctx = withProbeFailed(ctx, g.probeFailedHook(batch))
-	if !force { // SPEC 125 — freshness from the previous tick run, not a fixed interval
+	ctx = withRecheckGroupLx(ctx, g) // SPEC 019, K1 - a refused probe reaches the series of its member
+	if !force { // SPEC 125 - freshness from the previous tick run, not a fixed interval
 		return g.testNodesTick(ctx, outbounds)
 	}
 	return urlTestOutboundsLinksLx(ctx, g.outbound, g.history, g.logger, outbounds, g.probeLinks(), g.interval, force)

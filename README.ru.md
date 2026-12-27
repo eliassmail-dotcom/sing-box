@@ -407,6 +407,7 @@ upstream/stable  ──merge──►  lx  =  upstream  +  швы // lx  +  lx-�
 
 | Тема | Документ |
 |---|---|
+| Указатель документации | [docs-lx/README.ru.md](docs-lx/README.ru.md) — все документы раздела и вопрос, на который отвечает каждый |
 | Карта архитектуры | [leadaxe.github.io/sing-box-lx](https://leadaxe.github.io/sing-box-lx/?lang=ru) ([EN](https://leadaxe.github.io/sing-box-lx/)) — интерактивная: слои ядра, путь пакета, сценарии по шагам со ссылками на код; линия 1.15 |
 | Обзор конфигурации | [docs-lx/lx-config.ru.md](docs-lx/lx-config.ru.md) — все фичи, их ключи и значения по умолчанию, с примерами |
 | Все поля в одном конфиге | [docs-lx/lx-config-example.ru.md](docs-lx/lx-config-example.ru.md) — справочник с комментариями для генераторов конфига |
@@ -416,6 +417,7 @@ upstream/stable  ──merge──►  lx  =  upstream  +  швы // lx  +  lx-�
 | Как устроены протоколы Xray | [docs-lx/xray-protocols-explained.ru.md](docs-lx/xray-protocols-explained.ru.md) — REALITY, Vision, XHTTP, VLESS `encryption`: механика, примеры Xray ↔ sing-box-lx |
 | Как устроен AmneziaWG | [docs-lx/amneziawg-explained.ru.md](docs-lx/amneziawg-explained.ru.md) — три слоя обфускации, бюджет MTU, `awg.conf` ↔ endpoint |
 | Как устроен MASQUE | [docs-lx/masque-explained.ru.md](docs-lx/masque-explained.ru.md) — CONNECT-IP, HTTP/3 и HTTP/2, размер пакета, простой и пробуждение, типовые сбои |
+| Размер пакета в туннеле | [docs-lx/mtu-ipv6-quic.ru.md](docs-lx/mtu-ipv6-quic.ru.md) — MTU, IPv6 и QUIC: одно правило для всех типов узлов, что ядро подстраивает само, указатель по симптомам |
 | Как устроен TrustTunnel | [docs-lx/trusttunnel-protocols-explained.ru.md](docs-lx/trusttunnel-protocols-explained.ru.md) — формат на проводе, модель сессии, outbound и inbound |
 | Руководство по энергии | [docs-lx/lx-energy.ru.md](docs-lx/lx-energy.ru.md) — уровни сна, `tolerance: false`, конфиг для мобильного клиента |
 | Снифферы | [docs-lx/lx-sniff.ru.md](docs-lx/lx-sniff.ru.md) |

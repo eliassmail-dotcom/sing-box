@@ -339,7 +339,7 @@ func TestMaybeForceRetest_levelTriggerWithGap(t *testing.T) {
 
 func waitUntil(t *testing.T, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(time.Minute) // past the last recheck (recheckSteps)
 	for time.Now().Before(deadline) {
 		if cond() {
 			return

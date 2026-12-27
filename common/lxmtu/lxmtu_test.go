@@ -60,7 +60,7 @@ func TestTable(t *testing.T) {
 	if IPUDP("1.2.3.4") != 28 || IPUDP("2001:db8::1") != 48 || IPUDP("example.com") != 48 {
 		t.Fatal("ip/udp overhead")
 	}
-	if TunnelDefaultMTU(C.TypeWireGuard) != 1408 || TunnelDefaultMTU(C.TypeMASQUE) != 1280 || TunnelDefaultMTU(C.TypeOpenVPNClient) != 0 {
+	if TunnelDefaultMTU(C.TypeWireGuard, 0) != 1408 || TunnelDefaultMTU(C.TypeMASQUE, 0) != 1280 || TunnelDefaultMTU(C.TypeOpenVPNClient, 0) != 0 {
 		t.Fatal("tunnel defaults")
 	}
 	for _, typeName := range []string{C.TypeWireGuard, C.TypeMASQUE, C.TypeOpenVPNClient, C.TypeOpenConnect} {
@@ -193,6 +193,7 @@ func hy2(server, detour string, packetSize int) *option.Hysteria2OutboundOptions
 	options.ServerPort = 443
 	options.Detour = detour
 	options.InitialPacketSize = packetSize
+	options.DisableChromeParrot = true // the parrot has a size of its own: parrot_test.go
 	return options
 }
 
@@ -523,7 +524,7 @@ func TestResolverFloor(t *testing.T) {
 // lx: SPEC 144 §2.3 — AWG s4 padding counts in the overhead.
 func TestResolverAWGPadding(t *testing.T) {
 	t.Parallel()
-	exit := wg("1.2.3.4", "wg-in", 0)
+	exit := wg("1.2.3.4", "wg-in", 1420)
 	exit.S4 = 20
 	decisions := (&graph{}).ep("wg-in", C.TypeWireGuard, wg("1.2.3.4", "", 0)).ep("wg-exit", C.TypeWireGuard, exit).align(t, Policy{})
 	d := findDecision(decisions, "wg-exit", "mtu")

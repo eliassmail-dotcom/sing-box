@@ -146,7 +146,8 @@ win: 1 s → 10 s → 30 s → 5 min → 10 min. When the window runs out, HTTP/
 its win resets the window to the first step. One random HTTP/3 failure costs one tunnel on
 HTTP/2, and a path where QUIC is always closed converges to one HTTP/3 try every 10 minutes. If the
 remembered version stops coming up, the memory is dropped, and the other one is tried in the same
-attempt.
+attempt. A refused registration ([§9](#9-typical-failures)) says nothing about the version: the other
+one is not tried, and the memory stays.
 
 ### 3.3 When to set the version explicitly
 
@@ -162,12 +163,17 @@ although it works afterwards.
 
 ## 4. Packet size
 
+The rule common to every node type and an index of symptoms are in
+[Packet size in a tunnel](mtu-ipv6-quic.md). Below is what concerns MASQUE only.
+
 ### 4.1 WARP drops inner IPv6 fragments
 
 The tunnel splits an inner packet larger than `mtu` into fragments. WARP passes IPv4 fragments
 and drops IPv6 fragments. So a node above `masque` — through a `detour`, in a group or on a `chain`
 position — whose packet does not fit `mtu` is silent over IPv6 and works over IPv4. The typical case
-is a QUIC proxy (Hysteria2, TUIC) with a 1280-byte packet: over IPv6 that is 1328 bytes.
+is a QUIC proxy (TUIC) with a 1280-byte packet: over IPv6 that is 1328 bytes. Hysteria2 imitates
+Chrome by default, and its packet, 1278 bytes with the headers, passes; with
+`obfs` it is 1286, and the core turns the imitation off.
 Measured on 2026-10-09 on a link without losses: with `mtu` 1280 up to 1232 bytes of UDP payload
 pass over IPv6, with `mtu` 1340 up to 1280.
 
@@ -382,8 +388,9 @@ One sleep window for every `masque` node instead of a key on each:
 { "type": "hysteria2", "tag": "hy2", "server": "2001:db8::1", "detour": "warp", /* … */ }
 ```
 
-The core fits the packet size of `hy2` to the `mtu` of `warp` on its own (§4.1). If alignment is
-turned off (`"lx": { "detour": { "mtu_align": "off" } }`), set it by hand: `"initial_packet_size": 1232`.
+The packet of `hy2` has the size Chrome uses, 1278 bytes with the headers, and fits the `mtu` of
+`warp` (§4.1). For TUIC and for Hysteria2 with `disable_chrome_parrot: true` the core works the size
+out itself; if alignment is turned off (`"lx": { "detour": { "mtu_align": "off" } }`), set it by hand: `"initial_packet_size": 1232`.
 
 ### 7.6 Your own RFC 9484 server
 
@@ -421,6 +428,12 @@ carries only TCP, or the network filters UDP:443. Remove `vhttp` (it becomes `au
 **The log says `masque: no answer to CONNECT-IP within 15s`.** The server accepted the connection and
 did not answer the tunnel request; the core waits 15 s for the answer. Check the keys and `uri`, then
 try another endpoint address.
+
+**The log says `WARP refused the registration: it is deleted, or the key is not its own`.** WARP knows no registration
+with the `private_key` of the node: it was deleted, or the key is from another one. WARP does not tell the two apart.
+Register the device again and put the new keys, `ip` and `ipv6` into the node. After such a refusal the core does not try
+the other HTTP version: it would get the same answer. The next connection tries again. Just after a registration is
+deleted the tunnel can still open for up to 40 s.
 
 **Through a relay the tunnel breaks or reports "different public key".** The relay sniffs the SNI
 and sends the connection to the neutral name. On the relay — `routeOnly: true`; on the client —

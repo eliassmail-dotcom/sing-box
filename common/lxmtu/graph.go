@@ -91,13 +91,13 @@ func (r *Resolver) Validate() error {
 }
 
 // Align aligns every node and returns the decisions in config order. In
-// ModeOff nothing is touched and nothing is returned.
+// ModeOff nothing is touched and only chromeParrotWarnings are returned.
 func (r *Resolver) Align() ([]Decision, error) {
 	if err := r.Validate(); err != nil {
 		return nil, err
 	}
 	if r.policy.Mode == ModeOff {
-		return nil, nil
+		return r.chromeParrotWarnings(), nil
 	}
 	for _, tag := range r.order {
 		r.alignNode(tag)
@@ -304,7 +304,7 @@ func tunnelFields(n *node) (mtu uint32, server string, explicit bool) {
 	}
 	explicit = mtu != 0
 	if !explicit {
-		mtu = TunnelDefaultMTU(n.typeName)
+		mtu = TunnelDefaultMTU(n.typeName, tunnelPadding(n))
 	}
 	return mtu, server, explicit
 }
@@ -397,10 +397,11 @@ func (r *Resolver) alignOf(tag string) uint32 {
 	return decision.Effective
 }
 
-// alignQUIC derives initial_packet_size = capacity − ip/udp, clamped to the
+// alignQUIC derives initial_packet_size = capacity − ip/udp − obfs, clamped to the
 // QUIC range, and turns PMTUD off with it (SPEC 120 §2.2, §2.4). An explicit
 // value is left alone in fill, lowered in clamp; PMTUD is only touched
-// together with the value.
+// together with the value. A Chrome-parroting node has a size of its own:
+// alignChromeParrot.
 func (r *Resolver) alignQUIC(n *node, quic *option.QUICOptions, server string) {
 	detour := detourOf(n.options)
 	if detour == "" {
@@ -413,12 +414,27 @@ func (r *Resolver) alignQUIC(n *node, quic *option.QUICOptions, server string) {
 		}
 		return
 	}
-	overhead := IPUDP(server)
+	obfuscation := obfsOf(n)
+	overhead := IPUDP(server) + obfuscation.overhead
 	limit := value - overhead
-	size, raised := QUICClamp(limit)
+	frameWarning := ""
+	if !r.policy.Excepted(n.tag) {
+		frameWarning = obfuscation.frameWarning(n.tag, reason, server, value)
+	}
+	reason = quicReason(reason, server, obfuscation)
 	configured := uint32(quic.InitialPacketSize)
-	decision := r.policy.Apply(n.tag, "initial_packet_size", configured, configured != 0, uint32(size),
-		"detour "+reason+" − "+strconv.Itoa(overhead)+" "+Family(server))
+	if options := chromeParrotOptions(n); options != nil {
+		decision := r.alignChromeParrot(n, options, limit, reason, Decision{
+			Tag: n.tag, Field: "initial_packet_size", Configured: configured, Effective: configured, Explicit: configured != 0,
+			Below: detour, Overhead: overhead,
+		})
+		decision.Warning = joinWarning(decision.Warning, frameWarning)
+		r.record(n.tag, decision)
+		return
+	}
+	size, raised := QUICClamp(limit)
+	size = min(size, quicSizeCeiling(obfuscation))
+	decision := r.policy.Apply(n.tag, "initial_packet_size", configured, configured != 0, uint32(size), reason)
 	decision.Below, decision.Overhead = detour, overhead // lx: SPEC 165 М4
 	if decision.Changed {
 		quic.InitialPacketSize = int(decision.Effective)
@@ -427,14 +443,15 @@ func (r *Resolver) alignQUIC(n *node, quic *option.QUICOptions, server string) {
 		decision.Reason += "; pmtud off"
 	}
 	if raised && (decision.Changed || decision.Warning != "") {
-		decision.Warning = joinWarning(decision.Warning, n.tag+" initial_packet_size "+strconv.Itoa(size)+" will not fit: path limit "+strconv.Itoa(limit)+" is below the QUIC minimum "+strconv.Itoa(QUICMinPacketSize))
+		decision.Warning = joinWarning(decision.Warning, quicMinimumWarning(n.tag, size, limit))
 	}
+	decision.Warning = joinWarning(decision.Warning, frameWarning)
 	r.record(n.tag, decision)
 }
 
 func joinWarning(existing, added string) string {
-	if existing == "" {
-		return added
+	if existing == "" || added == "" {
+		return existing + added
 	}
 	return existing + "; " + added
 }

@@ -407,6 +407,7 @@ Use the `chrome`, `firefox` or `safari` fingerprint and leave `key_share` empty 
 
 | Topic | Document |
 |---|---|
+| Index of the documentation | [docs-lx/README.md](docs-lx/README.md) ([RU](docs-lx/README.ru.md)) — every document of the section and the question it answers |
 | Architecture map | [leadaxe.github.io/sing-box-lx](https://leadaxe.github.io/sing-box-lx/) ([RU](https://leadaxe.github.io/sing-box-lx/?lang=ru)) — interactive: the layers of the core, the path of a packet, step-by-step scenarios with links to the code; the 1.15 line |
 | Config overview | [docs-lx/lx-config.md](docs-lx/lx-config.md) ([RU](docs-lx/lx-config.ru.md)) — every feature, its keys and defaults, with examples |
 | All fields in one config | [docs-lx/lx-config-example.md](docs-lx/lx-config-example.md) ([RU](docs-lx/lx-config-example.ru.md)) — a commented reference for config generators |
@@ -416,6 +417,7 @@ Use the `chrome`, `firefox` or `safari` fingerprint and leave `key_share` empty 
 | How the Xray protocols work | [docs-lx/xray-protocols-explained.md](docs-lx/xray-protocols-explained.md) ([RU](docs-lx/xray-protocols-explained.ru.md)) — REALITY, Vision, XHTTP, VLESS `encryption`: mechanics, Xray ↔ sing-box-lx examples |
 | How AmneziaWG works | [docs-lx/amneziawg-explained.md](docs-lx/amneziawg-explained.md) ([RU](docs-lx/amneziawg-explained.ru.md)) — three obfuscation layers, the MTU budget, `awg.conf` ↔ endpoint |
 | How MASQUE works | [docs-lx/masque-explained.md](docs-lx/masque-explained.md) ([RU](docs-lx/masque-explained.ru.md)) — CONNECT-IP, HTTP/3 and HTTP/2, packet size, idle and wake, typical failures |
+| Packet size in a tunnel | [docs-lx/mtu-ipv6-quic.md](docs-lx/mtu-ipv6-quic.md) ([RU](docs-lx/mtu-ipv6-quic.ru.md)) — MTU, IPv6 and QUIC: one rule for every node type, what the core adjusts itself, an index of symptoms |
 | How TrustTunnel works | [docs-lx/trusttunnel-protocols-explained.md](docs-lx/trusttunnel-protocols-explained.md) ([RU](docs-lx/trusttunnel-protocols-explained.ru.md)) — the wire format, the session model, outbound and inbound |
 | Energy guide | [docs-lx/lx-energy.md](docs-lx/lx-energy.md) ([RU](docs-lx/lx-energy.ru.md)) — sleep levels, `tolerance: false`, a mobile config |
 | Sniffers | [docs-lx/lx-sniff.md](docs-lx/lx-sniff.md) ([RU](docs-lx/lx-sniff.ru.md)) |
