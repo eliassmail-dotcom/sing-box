@@ -22,6 +22,10 @@ type listedOutbound struct {
 func (o *listedOutbound) Tag() string  { return o.tag }
 func (o *listedOutbound) Type() string { return "vless" }
 
+// lx: SPEC 019 - the recheck walk of a failed probe reads Dependencies();
+// the nil embedded adapter.Outbound would panic on the promoted method.
+func (o *listedOutbound) Dependencies() []string { return nil }
+
 type listedEndpoint struct {
 	adapter.Endpoint
 	tag   string

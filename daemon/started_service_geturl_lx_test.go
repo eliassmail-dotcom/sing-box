@@ -86,6 +86,7 @@ type probeOutbound struct {
 
 func (o *probeOutbound) Tag() string  { return o.tag }
 func (o *probeOutbound) Type() string { return "probe" }
+func (o *probeOutbound) Dependencies() []string { return nil }
 
 func (o *probeOutbound) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
 	return o.dialer.DialContext(ctx, network, destination)
