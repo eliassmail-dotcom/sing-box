@@ -170,16 +170,27 @@ func (s *URLTest) PerformUpdateCheck() {
 	}
 }
 
-func (s *URLTest) InterfaceUpdated(ctx context.Context) {
-	s.rrNetworkChanged() // lx: SPEC 138 — a network change freezes the self-heal, run or not
+// networkChangedLx is the part of a network change that does not depend on the
+// run: the self-heal of the balancer freezes (SPEC 138), the penalties of the
+// group are reset, also when the run is skipped (SPEC 168, N3), and the forced
+// runs started before the signal answer no request any more (N1); the recheck
+// series of the previous network are dropped (SPEC 019, K6).
+func (s *URLTest) networkChangedLx() {
+	s.rrNetworkChanged()
 	signals := s.networkSignals.Add(1)
+	if group := s.group; group != nil {
+		group.penaltyResetAllYC()
+		group.runs.noteSignals(signals)
+		group.rechecks.clear(signals)
+	}
+}
+
+func (s *URLTest) InterfaceUpdated(ctx context.Context) {
+	s.networkChangedLx()
 	group := s.group
 	if group == nil {
 		return
 	}
-	group.penaltyResetAllYC()       // SPEC168 N3: do not carry a previous network's penalties
-	group.runs.noteSignals(signals) // N1: the runs started before this signal answer no request
-	group.rechecks.clear(signals)   // SPEC 019, K6: drop stale recheck series from the previous network
 	if group.pause.IsDevicePaused() || group.pause.IsNetworkPaused() {
 		return
 	}

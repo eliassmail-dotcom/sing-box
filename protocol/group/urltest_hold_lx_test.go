@@ -29,6 +29,7 @@ type failoverNode struct {
 	networks []string
 	latency  time.Duration
 	err      atomic.Pointer[error]
+	addr     string
 	dials    atomic.Int32
 	spike    atomic.Int64 // one-shot extra latency for the next dial, ns
 	silent   atomic.Int64 // the dial keeps silent this long and then fails, ns
@@ -70,6 +71,11 @@ func (n *failoverNode) DialContext(ctx context.Context, network string, destinat
 	}
 	if spike := n.spike.Swap(0); spike > 0 {
 		time.Sleep(time.Duration(spike))
+	}
+	// lx: a node with addr (our adaptive/pool tests) dials the real test
+	// server; the upstream fake-clock tests dial fakeProbeConn.
+	if n.addr != "" {
+		return net.Dial("tcp", n.addr)
 	}
 	return fakeProbeConn(), nil
 }
