@@ -819,7 +819,7 @@ func (o *Outbound) connect(ctx context.Context, network string) (io.Closer, masq
 			// kept this Outbound — and the Box behind o.ctx — reachable after
 			// Close (issue #52).
 			if !h3Returned {
-				h3Cancel(nil) // h2 is up: the late leg has nothing left to give
+				h3Cancel(context.DeadlineExceeded) // h2 won after h3 exceeded autoH3Delay: preserve sniff-guard pending pair
 				drainH3()
 			}
 			o.rememberNetwork("h2")

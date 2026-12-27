@@ -356,14 +356,79 @@ type rechecker interface {
 
 func (p *fastestPolicy) recheckSkip(member adapter.Outbound) bool { return false }
 
-// recheckRun probes the members only, then the common YC selection update
-// (performSelectionUpdate) revises the selection by the rules of the mode,
-// keeping the priority tiers and guards of B124.
+// recheckRun probes the members only. A selection without history, quarantined
+// or bad moves by selectPenaltyAware (S2); a live healthy selection is compared
+// only against the rechecked members (K5, I16), keeping YC selectionWriter,
+// priority tiers, guards, hold and adaptive tolerance.
 func (p *fastestPolicy) recheckRun(ctx context.Context, members []adapter.Outbound) {
 	p.g.probeNow(withSingleRequestLx(ctx), members...)
-	if p.g.performSelectionUpdate(false) {
+	if p.g.performSelectionUpdateWith(false, func(network string, _ bool) (adapter.Outbound, bool) {
+		return p.g.recheckSelectYC(network, members)
+	}) {
 		p.g.history.NotifyUpdated()
 	}
+}
+
+func (g *URLTestGroup) recheckSelectYC(network string, members []adapter.Outbound) (adapter.Outbound, bool) {
+	current := g.selectedForNetworkLx(network)
+	if current == nil {
+		return g.selectPenaltyAware(network)
+	}
+	currentNetLeaf := RealTag(current, network)
+	currentTCPLeaf := RealTag(current, N.NetworkTCP)
+	currentHistory := g.history.LoadURLTestHistory(currentNetLeaf)
+	if currentHistory == nil || !g.guardAllows(currentNetLeaf) || !g.guardAllows(currentTCPLeaf) || g.penaltyOf(currentTCPLeaf) >= penaltyThreshold {
+		return g.selectPenaltyAware(network)
+	}
+	hasPriority := len(g.priorityOutbounds) > 0
+	currentTier := 2
+	if hasPriority {
+		currentTier = g.priorityTier(current.Tag())
+	}
+	currentDelay := g.history.LatencyScoreYC(currentNetLeaf, currentHistory, g.jitterWeight)
+	held := g.holdSelected(network, current)
+	var (
+		best        adapter.Outbound
+		bestTier    int
+		bestPenalty int64
+		bestDelay   uint16
+	)
+	for _, member := range members {
+		if member == current || !supportsNetwork(member, network) {
+			continue
+		}
+		netLeaf := RealTag(member, network)
+		tcpLeaf := RealTag(member, N.NetworkTCP)
+		if netLeaf == "" || !g.guardAllows(netLeaf) || !g.guardAllows(tcpLeaf) {
+			continue
+		}
+		record := g.history.LoadURLTestHistory(netLeaf)
+		if record == nil {
+			continue
+		}
+		penalty := g.penaltyOf(tcpLeaf)
+		if penalty >= penaltyThreshold {
+			continue
+		}
+		tier := 2
+		if hasPriority {
+			tier = g.priorityTier(member.Tag())
+			if tier > currentTier {
+				continue
+			}
+		}
+		delay := g.history.LatencyScoreYC(netLeaf, record, g.jitterWeight)
+		if tier == currentTier && (held || !g.fasterEnough(currentDelay, delay)) {
+			continue
+		}
+		if best == nil || tier < bestTier || (tier == bestTier && (penalty < bestPenalty || (penalty == bestPenalty && delay < bestDelay))) {
+			best, bestTier, bestPenalty, bestDelay = member, tier, penalty, delay
+		}
+	}
+	if best != nil {
+		return best, true
+	}
+	return current, true
 }
 
 // --- hold ------------------------------------------------------------------------
