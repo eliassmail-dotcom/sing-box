@@ -829,7 +829,7 @@ func (o *Outbound) connect(ctx context.Context, network string) (io.Closer, masq
 			return h2Closer, h2Conn, "h2", nil
 		}
 		if errors.Is(h2Err, ErrRegistrationRefusedLx) { // so would h3
-			h3Cancel()
+			h3Cancel(nil) // lx: WithCancelCause — plain cancel, no cause (as the sibling sites)
 			if !h3Returned {
 				drainH3()
 			}
