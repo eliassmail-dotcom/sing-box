@@ -35,7 +35,7 @@ func TestBindUpdateLeavesSuspendedDeviceDown(t *testing.T) {
 	defer SetNewDeviceFnForTest(func(DeviceOptions) (Device, error) { return newFakeDevice(), nil })()
 	e := newBuiltFakeEndpoint(t)
 	t.Cleanup(func() { _ = e.Close() })
-	if err := e.Start(false); err != nil {
+	if err := e.Start(true); err != nil {
 		t.Fatal(err)
 	}
 	e.Suspend()
@@ -53,7 +53,7 @@ func TestTeardownClearsResumeErr(t *testing.T) {
 	defer SetNewDeviceFnForTest(func(DeviceOptions) (Device, error) { return newFakeDevice(), nil })()
 	e := newBuiltFakeEndpoint(t)
 	t.Cleanup(func() { _ = e.Close() })
-	if err := e.Start(false); err != nil {
+	if err := e.Start(true); err != nil {
 		t.Fatal(err)
 	}
 	e.resumeErr.Store(errResumeLx)
@@ -67,7 +67,7 @@ func TestFailedNetworkWakeRetriesOnBindUpdate(t *testing.T) {
 	defer SetNewDeviceFnForTest(func(DeviceOptions) (Device, error) { return newFakeDevice(), nil })()
 	e := newBuiltFakeEndpoint(t)
 	t.Cleanup(func() { _ = e.Close() })
-	if err := e.Start(false); err != nil {
+	if err := e.Start(true); err != nil {
 		t.Fatal(err)
 	}
 	if e.pause == nil {
