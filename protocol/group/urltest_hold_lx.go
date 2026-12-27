@@ -128,7 +128,7 @@ func (g *URLTestGroup) holdCheck(ctx context.Context, fresh bool) map[string]uin
 // probeNow probes the given members whatever the age of their history.
 func (g *URLTestGroup) probeNow(ctx context.Context, members ...adapter.Outbound) map[string]uint16 {
 	ctx = withYCUrgentBatch(withProbeFailed(withProbeAlive(ctx, g.penaltyReset), nil), nil) // lx: keep the probeFailed hook of an outer RR group out of the local batch
-	ctx = withRecheckGroupLx(ctx, g) // SPEC 019, K1
+	ctx = withRecheckGroupLx(ctx, g)                                                        // SPEC 019, K1
 	return urlTestOutboundsLinksLx(ctx, g.outbound, g.history, g.logger, members, g.probeLinks(), 0, true)
 }
 
