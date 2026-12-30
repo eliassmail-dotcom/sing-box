@@ -51,11 +51,6 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
 	if err != nil {
 		return nil, err
 	}
-	// lx:begin socks-udp-bind
-	if version == socks.Version5 {
-		outboundDialer = newRelayDialer(outboundDialer, options.ServerOptions.Build()) // lx: SPEC 085 — BND.ADDR 0.0.0.0/:: → server address; dropped upstream (d5b7200f0) under a sing bump our B104 pin does not carry — see the commit message
-	}
-	// lx:end socks-udp-bind
 	outboundDialer = lxhandshake.NewDialer(outboundDialer) // lx: SPEC 161 — the timer starts after this dial
 	// lx:begin SPEC 200 — SOCKS4 carries UDP only inside udp_over_tcp
 	networks, err := lxOutboundNetworks(version, options)
