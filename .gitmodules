@@ -13,7 +13,7 @@
 	branch = lx
 [submodule "submodules/sing-tun"]
 	path = submodules/sing-tun
-	url = https://github.com/Leadaxe/sing-tun-lx
+	url = https://github.com/eliassmail-dotcom/sing-tun-lx
 	branch = lx
 [submodule "submodules/gvisor"]
 	path = submodules/gvisor
