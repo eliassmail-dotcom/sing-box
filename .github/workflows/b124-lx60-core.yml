@@ -109,7 +109,12 @@ jobs:
           GOFLAGS: -mod=readonly
         run: |
           set -euxo pipefail
-          go test -race -count=1 -timeout=30m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./common/tls/... ./common/urltest/... ./protocol/group/... ./dns/... ./transport/wireguard/... ./experimental/libbox/...
+          # lx: SPEC 212 family tests (TestIPv4First*, TestIPv6WriteKeepsIPv4Socket) are
+          # timing-sensitive (50ms delayed writes, 1s rekey) and flake on the degraded
+          # xcode-27 pool under -race; the logic stays covered on Linux (-race) and
+          # Windows. Skip per the 2026-12-30 review; drop when upstream relaxes the
+          # timings (report to Leadaxe pending).
+          go test -race -count=1 -timeout=30m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" -skip 'TestIPv4First|TestIPv6WriteKeepsIPv4Socket' ./common/tls/... ./common/urltest/... ./protocol/group/... ./dns/... ./transport/wireguard/... ./experimental/libbox/...
           go test -race -count=20 -timeout=10m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./protocol/group/ -run '^(TestB105|TestRRCov_fillKeepsTheSlotOfAnAnswerOfTheBatch)'
           go test -race -count=20 -timeout=5m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./dns/transport/ -run '^TestLxUDP(Reset|Close)UnderInFlightQuery$'
           go test -race -count=20 -timeout=5m -ldflags '-checklinkname=0' -tags "$APPLE_TAGS" ./transport/v2rayhttp/ -run '^TestB107'
