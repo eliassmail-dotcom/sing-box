@@ -2,6 +2,7 @@ package option
 
 import (
 	"context"
+	"sync"
 
 	"github.com/sagernet/sing-box/schema"
 	E "github.com/sagernet/sing/common/exceptions"
@@ -82,19 +83,29 @@ type ChainHopOutboundOptions struct {
 // returns the changes per node tag.
 type LXChainRewrite func(ctx context.Context, options *Options) (map[string][]LXConfigChange, error)
 
-var lxChainRewrite LXChainRewrite
+var (
+	lxChainRewriteMu sync.RWMutex
+	lxChainRewrite   LXChainRewrite
+)
 
 // RegisterLXChainRewrite installs the rewrite; the chain package does it when
-// it registers the chain outbound (with_lx_chain builds only).
+// it registers the chain outbound (with_lx_chain builds only). Every registry
+// build re-registers it, and registries are built per instance — tests may
+// build them in parallel, so the write is guarded.
 func RegisterLXChainRewrite(rewrite LXChainRewrite) {
+	lxChainRewriteMu.Lock()
+	defer lxChainRewriteMu.Unlock()
 	lxChainRewrite = rewrite
 }
 
 // RewriteLXChains runs the registered rewrite; without one (a build without
 // with_lx_chain) it changes nothing.
 func RewriteLXChains(ctx context.Context, options *Options) (map[string][]LXConfigChange, error) {
-	if lxChainRewrite == nil {
+	lxChainRewriteMu.RLock()
+	rewrite := lxChainRewrite
+	lxChainRewriteMu.RUnlock()
+	if rewrite == nil {
 		return nil, nil
 	}
-	return lxChainRewrite(ctx, options)
+	return rewrite(ctx, options)
 }
