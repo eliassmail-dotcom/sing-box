@@ -5,7 +5,8 @@ import (
 	"net/netip"
 	"time"
 
-	"github.com/sagernet/sing-box/option" // lx: awg — option.AmneziaWGOptions
+	"github.com/sagernet/sing-box/adapter" // lx: SPEC 210
+	"github.com/sagernet/sing-box/option"  // lx: awg — option.AmneziaWGOptions
 	"github.com/sagernet/sing-tun"
 	"github.com/sagernet/sing/common/control"
 	"github.com/sagernet/sing/common/logger"
@@ -47,6 +48,11 @@ type EndpointOptions struct {
 	// LazyDevice skips building the tun device in NewEndpoint: the endpoint is
 	// born torn down and the first Rebuild builds it (SPEC 097).
 	LazyDevice bool
+	// SocketDials is the gate of the bind's dials through a detour (SPEC 210).
+	SocketDials *adapter.SocketDialGate
+	// IPv4First, if set, is asked ahead of every handshake with a server given by
+	// name whether it starts with the IPv4 addresses (SPEC 212).
+	IPv4First func() bool
 	// lx:end lazy-build
 }
 

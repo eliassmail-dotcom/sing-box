@@ -77,6 +77,10 @@
   - [6.7 Поведение inbound](#67-поведение-inbound)
   - [6.8 Соответствие ключей inbound](#68-соответствие-ключей-inbound)
   - [6.9 Примеры](#69-примеры)
+- [7. HTTP-заголовок Xray (`headerType=http`)](#7-http-заголовок-xray-headertypehttp)
+  - [7.1 Из ссылки в конфиг](#71-из-ссылки-в-конфиг)
+  - [7.2 Пример](#72-пример)
+  - [7.3 Диагностика](#73-диагностика)
 
 ---
 
@@ -92,6 +96,8 @@
 
 [§4](#4-grpc-транспорт) описывает апстримный gRPC-транспорт: форк добавил в нём формы
 `service_name`, совместимые с Xray.
+
+[§7](#7-http-заголовок-xray-headertypehttp) — о ссылках с `headerType=http`: какой конфиг из них получается и какие не поддержаны.
 
 Ключи, UUID и адреса в примерах — плейсхолдеры.
 
@@ -396,8 +402,8 @@ download-потоками. Seq упорядочивает upload-POST-ы.
 }
 ```
 
-С выключенным `x_padding_obfs_mode` (дефолт) паддинг идёт как `x_padding=<нули>`
-в заголовке `Referer` — это дефолтное размещение Xray. Сервер Xray проверяет длину
+С выключенным `x_padding_obfs_mode` (дефолт) паддинг идёт как `x_padding=XXX…`
+в заголовке `Referer`, как у Xray по умолчанию. Сервер Xray проверяет длину
 `x_padding` (дефолт 100–1000) и без неё отвечает `400`. Формат проверен на живом
 сервере Xray (3x-ui).
 
@@ -510,6 +516,7 @@ AWG-поля — обычный WireGuard endpoint, байт-в-байт как 
 |-----|--------|
 | `<b 0xHEX>` | статические байты (литеральный hex) |
 | `<t>` | текущее время, Unix-секунды, 4 байта |
+| `<c>` | счётчик пакетов, 4 байта, старший первым: на каждом рукопожатии случайное значение, с каждым отправленным пакетом `i1`–`i5` на единицу больше; аргумента нет |
 | `<r N>` | N случайных байт |
 | `<rc N>` | N случайных латинских букв |
 | `<rd N>` | N случайных цифр |
@@ -742,7 +749,9 @@ mtu ≤ 1500 − 28 (UDP/IP) − 32 (WireGuard) − S4 junk-байт
 |--------|--------|
 | любое AWG-поле, собрано без `with_awg` | `AmneziaWG (awg) support is not included in this build, rebuild with -tags with_awg` |
 | `jmin` больше `jmax` | `amneziawg: jmin (70) must be <= jmax (40)` |
-| диапазонные `h1`–`h4`, которые пересекаются | `headers must not overlap` |
+| диапазонные `h1`–`h4`, которые пересекаются | `amneziawg: failed to merge with device: headers must not overlap: h1 and h4` |
+| незнакомый тег в `i1`–`i5` | `amneziawg: failed to parse I2: unknown tag <q>` |
+| `<c>` с аргументом, `<c 8>` | `amneziawg: failed to parse I2: failed to build <c>: unexpected argument` |
 | `i1` вместе с `id`/`ip`/`ib` | `amneziawg: id/ip/ib masquerade conflicts with an explicit i1; use one or the other` |
 | `id`/`ib` заданы, `ip` нет | `amneziawg: ip (masquerade protocol) is required when id/ib is set; one of quic\|dns\|stun\|sip` |
 | `ip` не из набора | `amneziawg: unknown masquerade protocol "ftp"; one of quic\|dns\|stun\|sip` |
@@ -1510,6 +1519,55 @@ UDP-поток стрима `_udp2` приходит packet-соединение
 
 > 📖 Loopback-стенд с официальными endpoint и клиентом —
 > [`lx-test/trusttunnel/`](../lx-test/trusttunnel/README.ru.md).
+
+---
+
+# 7. HTTP-заголовок Xray (`headerType=http`)
+
+Ссылка с `type=tcp` (или `type=raw`) и `headerType=http` — это `tcpSettings.header.type: "http"` в Xray: соединение начинается с заголовков запроса и ответа HTTP/1.1, а дальше идёт как обычный TCP. В sing-box это апстримный транспорт `"type": "http"` без TLS. Build-тег не нужен.
+
+**С TLS и REALITY такие серверы не поддерживаются.** С `tls` транспорт `http` говорит по HTTP/2, а сервер ждёт HTTP/1.1; `alpn` этого не меняет. Ссылка с `headerType=http` и `security=tls` или `security=reality` в рабочий узел не переводится.
+
+## 7.1 Из ссылки в конфиг
+
+| Ссылка | JSON VMess | Конфиг | Если нет |
+|---|---|---|---|
+| `headerType=http` | `"net": "tcp"`, `"type": "http"` | `transport.type: "http"`, `transport.method: "GET"` | — |
+| `host=a.com,b.com` | `"host"` | `transport.host: ["a.com", "b.com"]`; на каждое соединение берётся случайный | в `Host` адрес сервера |
+| `path=/a,/b` | `"path"` | `transport.path: "/a"`, первый путь из списка | `/` |
+
+Сервер Xray проверяет только путь, и он должен точно совпасть с одним из его списка. `method` можно не указывать, сервер принимает любой; с `GET` запрос похож на клиент Xray.
+
+## 7.2 Пример
+
+`vless://…@203.0.113.10:80?type=tcp&security=none&headerType=http&host=example.com&path=/video`:
+
+```json
+{
+  "type": "vless",
+  "tag": "vless-http-header",
+  "server": "203.0.113.10",
+  "server_port": 80,
+  "uuid": "00000000-0000-0000-0000-000000000000",
+  "transport": {
+    "type": "http",
+    "method": "GET",
+    "host": ["example.com"],
+    "path": "/video"
+  }
+}
+```
+
+Для `vmess` и `trojan` блок `transport` такой же.
+
+## 7.3 Диагностика
+
+| Строка журнала | Причина |
+|---|---|
+| `v2ray-http: unexpected status: 404 Not Found` | пути нет в списке сервера |
+| `v2ray-http: unexpected status: 400 Bad Request` | сервер принял заголовок и отклонил протокол внутри: неверный UUID или пароль |
+| `v2ray-http: unexpected status: …` | сервер отвечает своим статусом; клиент принимает только `200` |
+| `unknown version: 72` (VLESS) | сервер ждёт HTTP-заголовок, а у узла нет `transport` |
 
 ---
 

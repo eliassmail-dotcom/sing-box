@@ -43,6 +43,9 @@ type ClientBind struct {
 	done                chan struct{}
 	destination         M.Socksaddr
 	reserved            [3]uint8
+	dials               *adapter.SocketDialGate // lx: SPEC 210
+	stopped             atomic.Bool             // lx: SPEC 210 — stopDial until the next Open
+	dialCancel          atomic.Pointer[context.CancelFunc]
 }
 
 func NewClientBind(ctx context.Context, logger logger.Logger, dialer N.Dialer, destination M.Socksaddr, reserved [3]uint8) *ClientBind {
@@ -109,9 +112,27 @@ func (c *ClientBind) connect() (*wireConn, error) {
 	// cycling every detour conn at 15 s and re-rolling the raise dice until the
 	// freeze hit).
 	dialCtx, dialCancel := context.WithTimeout(c.bindCtx, clientBindDialTimeout)
+	// lx:begin SPEC 210 — see stopDial
+	c.dialCancel.Store(&dialCancel)
+	defer c.dialCancel.Store(nil)
+	if c.stopped.Load() {
+		dialCancel()
+		return nil, net.ErrClosed
+	}
+	if err := c.dials.Enter(dialCtx); err != nil {
+		dialCancel()
+		if err == net.ErrClosed {
+			err = errDialRefused
+		}
+		return nil, err
+	}
+	defer c.dials.Leave()
+	// lx:end SPEC 210
 	dialCtx, carrier := adapter.ContextWithCarrierRecord(dialCtx) // lx: SPEC 060 — which outbound carries the socket
+	dialCtx, nodeSocket := adapter.ContextWithNodeSocket(dialCtx) // lx: SPEC 210 — the endpoints below stay awake under it
 	udpConn, err := c.dialer.ListenPacket(dialCtx, c.destination)
 	if err != nil {
+		nodeSocket.Closed() // lx: SPEC 210
 		dialCancel()
 		return nil, err
 	}
@@ -119,6 +140,7 @@ func (c *ClientBind) connect() (*wireConn, error) {
 		PacketConn: bufio.NewPacketConn(udpConn),
 		done:       make(chan struct{}),
 		path:       lxdatagram.GuardPath(udpConn, carrier), // lx: SPEC 060
+		nodeSocket: nodeSocket,                             // lx: SPEC 210
 	}
 	// lx: SPEC 071 — release the timeout context only when this connection
 	// generation dies, NOT on return. Since SPEC 077 the XHTTP dial returns
@@ -143,6 +165,7 @@ func (c *ClientBind) Open(port uint16) (fns []conn.ReceiveFunc, actualPort uint1
 	default:
 	}
 	c.bindCtx, c.bindDone = context.WithCancel(c.ctx)
+	c.stopped.Store(false) // lx: SPEC 210
 	return []conn.ReceiveFunc{c.receive}, 0, nil
 }
 
@@ -154,7 +177,9 @@ func (c *ClientBind) receive(packets [][]byte, sizes []int, eps []conn.Endpoint)
 			return
 		default:
 		}
-		c.logger.Error(E.Cause(err, "connect to server"))
+		if !c.stopped.Load() && err != errDialRefused { // lx: SPEC 210 — ended by our own Down, no fault
+			c.logger.Error(E.Cause(err, "connect to server"))
+		}
 		err = nil
 		select {
 		case <-c.done:
@@ -247,7 +272,11 @@ func (c *ClientBind) send(bufs [][]byte, ep conn.Endpoint, offset int, stampRese
 		}
 		_, err = udpConn.WriteTo(buf, M.SocksaddrFromNetIP(destination).UDPAddr())
 		if err != nil {
-			udpConn.Close()
+			// lx: SPEC 212 — an IPv6 address does not fit an IPv4 socket, and the
+			// answer to what has gone to IPv4 is on its way to this very one.
+			if !otherFamily(udpConn.PacketConn, destination) {
+				udpConn.Close()
+			}
 			return err
 		}
 	}
@@ -286,6 +315,9 @@ type wireConn struct {
 	// detour, or a detour to a direct outbound) or the relay that carries it
 	// — lx: SPEC 060.
 	path lxsniffguard.Path
+	// nodeSocket holds the WG/AWG endpoints the socket goes through awake —
+	// lx: SPEC 210.
+	nodeSocket *adapter.NodeSocket
 }
 
 // Path reports the path of the bind's socket and its generation (the
@@ -310,6 +342,7 @@ func (w *wireConn) Close() error {
 	default:
 	}
 	w.PacketConn.Close()
+	w.nodeSocket.Closed() // lx: SPEC 210
 	close(w.done)
 	return nil
 }

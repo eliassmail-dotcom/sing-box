@@ -192,7 +192,7 @@ jobs:
       # experimental/clashapi: the delay probes in the core context (issue #96).
       # The last lines are packages of other tasks: lxmtu (SPEC 120), sniffers, the
       # guards of dropped hotfixes (interrupt — SPEC 084, trojan and vless — SPEC 045,
-      # rule — SPEC 013), VLESS encryption, stream errors of the v2ray transports, and
+      # rule — SPEC 013), the vmess cipher (SPEC 215), VLESS encryption, stream errors of the v2ray transports, and
       # the stands over a live box (chain, initerr, zombie).
       - name: go test (SPEC 139 connection test and other lx packages, race)
         run: |
@@ -205,7 +205,7 @@ jobs:
             ./common/lxhandshake/ ./protocol/socks/ ./transport/v2rayhttpupgrade/ \
             ./protocol/masque/... ./protocol/hysteria2/ ./protocol/tuic/ ./transport/v2rayxhttp/ ./lx-test/conntest/ \
             ./common/lxmtu/ ./common/lxmss/ ./common/sniff/ ./common/interrupt/ ./common/tlsfragment/ ./common/badh2/ ./common/grpcname/ \
-            ./protocol/vless/ ./protocol/trojan/ ./protocol/wireguard/ ./route/rule/ ./transport/masque/... \
+            ./protocol/vless/ ./protocol/vmess/ ./protocol/trojan/ ./protocol/wireguard/ ./route/rule/ ./transport/masque/... \
             ./transport/v2raygrpc/ ./transport/v2raygrpclite/ ./transport/v2rayhttp/ \
             ./lx-test/initerr/ ./lx-test/zombie/
           # Without -race: the stand's server is a shadowsocks 2022 inbound, and
@@ -425,6 +425,45 @@ jobs:
             -ldflags "-checklinkname=0" \
             -tags "${BASE_TAGS},with_xhttp,with_awg,with_lx_command,with_lxd,with_lx_chain" \
             ./lxd/ ./cmd/sing-box/
+      # SPEC 208: the real commands on a clean machine, each started from Git
+      # Bash: there Windows gives new files to the account, while from
+      # PowerShell and cmd they go to Administrators.
+      - name: Build the core for the service check
+        run: |
+          go build -ldflags "-checklinkname=0" -o "$RUNNER_TEMP/core/sing-box.exe" \
+            -tags "${BASE_TAGS},with_xhttp,with_awg,with_lx_command,with_lxd,with_lx_chain" \
+            ./cmd/sing-box/
+      - name: lxd --service on the runner (owners, start, second install)
+        shell: pwsh
+        run: |
+          $core = "$env:RUNNER_TEMP\core\sing-box.exe"
+          $root = "$env:ProgramData\sing-box-lxd"
+          function Lxd {
+            $text = & "$env:ProgramFiles\Git\bin\bash.exe" -c '"$0" "$@"' $core lxd @args 2>&1 | Out-String
+            Write-Host "== lxd $args (exit $LASTEXITCODE)`n$text"
+            if ($LASTEXITCODE -ne 0) { throw "lxd $args failed" }
+            $text
+          }
+          function Check-Owners($when) {
+            $bad = @(Get-Item $root) + @(Get-ChildItem $root -Recurse -Force) | ForEach-Object {
+              $owner = (Get-Acl -LiteralPath $_.FullName).GetOwner([Security.Principal.SecurityIdentifier]).Value
+              Write-Host "$when $owner $($_.FullName)"
+              if ($owner -notin 'S-1-5-32-544', 'S-1-5-18') { $_.FullName }
+            }
+            if ($bad) { throw "${when}: not owned by Administrators or SYSTEM: $bad" }
+          }
+          Lxd '--service=copy' | Out-Null
+          if (-not (Test-Path "$root\logs")) { throw 'no logs folder' }
+          Check-Owners 'after copy:'
+          Lxd '--service=uninstall' '--purge' | Out-Null
+          # install returns 0 only when the service runs.
+          Lxd '--service=install' | Out-Null
+          Check-Owners 'after install:'
+          $again = Lxd '--service=install'
+          if ($again -match 'took ownership|rotate the admin secret') { throw 'the second install found foreign owners' }
+          if ((Get-Service sing-box-lxd).Status -ne 'Running') { throw 'the service does not run' }
+          if (-not (Test-Path "$root\logs\lxd.log")) { throw 'the service wrote no log' }
+          Lxd '--service=uninstall' '--purge' | Out-Null
 
   build-check:
     name: build-check (native build + check + negative)

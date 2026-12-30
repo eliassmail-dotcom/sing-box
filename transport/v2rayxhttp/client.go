@@ -8,8 +8,9 @@
 //
 //	A random per-dial session id is generated. Requests target
 //	"<path>/<sessionId>" (and, for upload packets, "<path>/<sessionId>/<seq>").
-//	Every request carries a random-length X-Padding header in the
-//	configured x_padding_bytes range to blur the on-wire size signature.
+//	Every request carries padding of a random length in the configured
+//	x_padding_bytes range (by default x_padding=XXX… inside the Referer
+//	header) to blur the on-wire size signature.
 //
 //	stream-one : a single POST whose request body carries client->server
 //	             bytes and whose response body carries server->client bytes
@@ -25,6 +26,7 @@ package v2rayxhttp
 import (
 	"context"
 	"fmt"
+	"io"
 	"math/rand"
 	"net"
 	"net/http"
@@ -338,14 +340,18 @@ func (c *Client) baseURL() *url.URL {
 	}
 }
 
-// newRequest constructs an XHTTP request: it builds the base URL, lets the
-// placement engine position the sessionID and (packet-up) seqStr, then attaches
-// X-Padding. An empty sessionID emits no session metadata (stream-one targets the
+// newRequest constructs an XHTTP request: it builds the base URL, attaches
+// X-Padding, then lets the placement engine position the sessionID and (packet-up)
+// seqStr. An empty sessionID emits no session metadata (stream-one targets the
 // bare path with no sessionId, which is how the server routes the bidirectional
 // branch). An empty seqStr emits no seq (stream modes).
 func (c *Client) newRequest(ctx context.Context, method, sessionID, seqStr string, body interface{ Read([]byte) (int, error) }) *http.Request {
 	u := c.baseURL()
-	basePath := u.Path
+	// lx: SPEC 213 — the padding goes first, as in Xray (FillStreamRequest,
+	// FillPacketRequest): the URL it puts in a header is the base one, without the
+	// session id and the seq.
+	basePath := normalizedBasePath(u.Path, &c.meta)
+	u.Path = basePath
 	request := &http.Request{
 		Method: method,
 		URL:    u,
@@ -355,8 +361,8 @@ func (c *Client) newRequest(ctx context.Context, method, sessionID, seqStr strin
 	if request.Header == nil {
 		request.Header = make(http.Header)
 	}
-	c.applyMeta(request, basePath, sessionID, seqStr)
 	c.applyXPadding(request)
+	c.applyMeta(request, basePath, sessionID, seqStr)
 	if body != nil {
 		request.Body = readCloser{body}
 	}
@@ -413,18 +419,21 @@ type readCloser struct {
 func (r readCloser) Read(p []byte) (int, error) { return r.r.Read(p) }
 func (r readCloser) Close() error               { return nil }
 
-// drainAndClose fully discards then closes an HTTP response body.
+// drainAndClose fully discards then closes an HTTP response body. It returns the
+// error that ended the body, nil for a clean end.
 func drainAndClose(body interface {
 	Read([]byte) (int, error)
 	Close() error
 },
-) {
+) error {
 	buffer := buf.Get(buf.BufferSize)
+	defer buf.Put(buffer)
+	defer body.Close()
 	for {
-		if _, err := body.Read(buffer); err != nil {
-			break
+		if _, err := body.Read(buffer); err == io.EOF {
+			return nil
+		} else if err != nil {
+			return err
 		}
 	}
-	buf.Put(buffer)
-	_ = body.Close()
 }

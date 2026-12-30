@@ -101,6 +101,15 @@ type Endpoint struct {
 	// SPEC 106 manual switch: while set, the endpoint is held asleep and every
 	// dial is refused. Written under resumeMu, read lock-free on the dial path.
 	disabled atomic.Bool
+	// nodeSockets counts the sockets other WG/AWG endpoints keep open through this
+	// one (SPEC 210). It does not fall asleep under them.
+	nodeSockets atomic.Int32
+	// socketDials are the dials of this endpoint's own socket through a detour
+	// (SPEC 210), see TeardownForBudget.
+	socketDials adapter.SocketDialGate
+	// detourNodes are the nodes the detour may lead through, by tag; nil when IPv4
+	// has no precedence (SPEC 212).
+	detourNodes atomic.Pointer[map[string]adapter.Outbound]
 	// lx:end idle-suspend
 	// closing is set at the top of Close (before resumeMu) so an in-flight
 	// resumeOnDial wake aborts instead of starting a fresh device rebuild that
@@ -203,7 +212,9 @@ func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextL
 		// is rejected with an explicit "awg support not built" error.
 		AmneziaWG: options.AmneziaWGOptions,
 		// lx:end awg
-		LazyDevice: ep.lazy, // lx: SPEC 097
+		LazyDevice:  ep.lazy,          // lx: SPEC 097
+		SocketDials: &ep.socketDials,  // lx: SPEC 210
+		IPv4First:   ep.ipv4FirstLx(), // lx: SPEC 212
 	})
 	if err != nil {
 		return nil, err
@@ -267,7 +278,7 @@ func (w *Endpoint) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 		// no-detour endpoint is a cheap no-op (InitializeDetour returns nil for a
 		// non-DetourDialer). Durable across SPEC 020 suspend/resume: the dialer is
 		// built once and its resolution is memoised.
-		return dialer.InitializeDetour(w.outboundDialer)
+		return w.startDetourLx()
 	case adapter.StartStatePostStart:
 		err := w.endpoint.Start(true)
 		if err != nil {

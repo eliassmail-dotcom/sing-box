@@ -8,6 +8,8 @@ package wireguard
 import (
 	"context"
 	"time"
+
+	"github.com/sagernet/sing-box/adapter"
 )
 
 // idleSuspendTransferThreshold is the minimum rx+tx byte delta between two
@@ -156,6 +158,7 @@ func (w *Endpoint) TeardownIfSlept(threshold time.Duration) {
 // has no dial context and passes nil; its wait is bounded by buildWaitMax.
 func (w *Endpoint) resumeOnDial(ctx context.Context) bool {
 	w.stampActivity()
+	adapter.CarryNodeSocket(ctx, &w.nodeSockets) // SPEC 210 — before idleAsleep is read, see fallAsleepLocked
 	// lx: SPEC 106 — a disabled endpoint stays down; checked again under the lock.
 	if w.disabled.Load() {
 		return false
@@ -183,6 +186,11 @@ func (w *Endpoint) resumeOnDial(ctx context.Context) bool {
 	// device + netstack) and both Start stages, not just device.Up(). Concurrent
 	// dials serialise on resumeMu, so only the first one rebuilds.
 	if w.torndown.Load() {
+		// SPEC 207 — the device would refuse the config: no build, so no slot of
+		// the budget and no victim for it. The start has said why.
+		if w.endpoint.ConfigError() != nil {
+			return false
+		}
 		// SPEC 097 — a rebuild adds a device, so it first takes a slot from the
 		// build budget (possibly tearing down a victim, possibly waiting).
 		// building stays set for the whole wait + rebuild.

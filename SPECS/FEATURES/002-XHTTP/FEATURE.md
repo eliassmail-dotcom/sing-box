@@ -116,7 +116,7 @@ and the `packet-up` upload POSTs reuse connections.
 | Key | Type | Default | Meaning |
 |------|-----|--------|-------|
 | `x_padding_bytes` | `"min-max"` | `100-1000` | The padding length |
-| `x_padding_obfs_mode` | flag | off | Off — padding in Referer (as in old Xray); on — the configurable placement below |
+| `x_padding_obfs_mode` | flag | off | Off — a run of `X` in `x_padding` inside `Referer`, a URL with the base path, as in Xray; on — the configurable placement below |
 | `x_padding_placement` | `cookie` · `header` · `query` · `queryInHeader` | `queryInHeader` | Where the padding is placed in obfs mode |
 | `x_padding_key` | string | `x_padding` | The parameter/cookie name |
 | `x_padding_header` | string | `X-Padding` | The header name |
@@ -135,7 +135,8 @@ wire (`httptrace.WroteRequest`), without waiting for the response. Responses are
 background, no more than 16 unfinished per stream.
 
 On HTTP/1.1 the POSTs go one at a time, because net/http cannot do pipelining; coalescing still
-applies. A failure of any POST (an error, non-200, a timeout) kills the stream: `Write` and `Read` return the cause. What was written right before closing is
+applies. A failure of any POST (an error, non-200, a timeout) kills the stream: `Write` and `Read` return the cause.
+`409` and `500` mean that the server has ended the session: the answer is read to its end first ([SPEC 216](../../TASKS/216-XHTTP_UPLOAD_409/SPEC.md)). What was written right before closing is
 delivered in the background, for 15 s at most. The downlink closes after it, but no later than
 200 ms after the close; a rest that arrives later than that may be lost, as with the Xray client.
 
@@ -229,7 +230,8 @@ response body carries the downlink.
   confirm that a reverse proxy buffers the downlink without the mark ([SPEC 042](../../TASKS/042-XHTTP_STREAM_GRPC_CONTENT_TYPE/SPEC.md)).
 - **The response of the `stream-up` upload request decides the fate of the uplink**, as the response of the
   GET does for the downlink: a non-200 or the end of the response breaks the upload pipe, and `Write`
-  returns the cause instead of waiting for the deadline. The Xray server keeps this response
+  returns the cause instead of waiting for the deadline. After the end of the response and after `409` it returns
+  once the answer has been read, at most 15 s without data and 30 s in all ([SPEC 216](../../TASKS/216-XHTTP_UPLOAD_409/SPEC.md)). The Xray server keeps this response
   open for the whole life of the session ([SPEC 142](../../TASKS/142-XHTTP_CLIENT_AUDIT/SPEC.md), §1).
 - **The slash at the end of the base path follows the Xray rule `GetNormalizedPath`:**
   it is added when session or seq are placed in the path (the server checks the prefix
@@ -299,6 +301,8 @@ response body carries the downlink.
 | [119 — XHTTP_PATH_QUERY](../../TASKS/119-XHTTP_PATH_QUERY/SPEC.md) | `?query` in `path` goes into the request query and is not encoded into the path — parity with Xray; a Cloudflare relay did not receive `proxyip` (issue #36) | D |
 | [141 — XHTTP_PACKET_UP_PIPELINE](../../TASKS/141-XHTTP_PACKET_UP_PIPELINE/SPEC.md) | The `packet-up` uplink pipeline: write coalescing in the `sc_max_each_post_bytes` buffer, the next POST after the previous body is written, responses in the background (≤ 16 pending), a POST failure kills the stream — parity with Xray (issue #58) | D |
 | [142 — XHTTP_CLIENT_AUDIT](../../TASKS/142-XHTTP_CLIENT_AUDIT/SPEC.md) | An audit against Xray `1b1647cd`: a refusal/end of the `stream-up` upload POST breaks the pipe; the base-path slash by `GetNormalizedPath` for all modes; h2 `IdleConnTimeout` 300 s and pings 45 s by default; Chrome fetch() headers without UA, no `Content-Type` on POST; a literal `path` | D |
+| [213 — XHTTP_PADDING_X](../../TASKS/213-XHTTP_PADDING_X/SPEC.md) | The default padding is a run of `X`, as in Xray: servers that check the character answered `400` to zeros. The URL in `Referer` is without the session id and the packet number | I |
+| [216 — XHTTP_UPLOAD_409](../../TASKS/216-XHTTP_UPLOAD_409/SPEC.md) | A site that answers in the middle of an upload and closes: the answer is read to its end, the error of the uplink comes after it | I |
 
 Deadlines of streaming connections and dial cancellation by context come from [SPEC 050](../../TASKS/050-URLTEST_ZOMBIE_RUN_SURVIVES_RESTART/SPEC.md), tracked in
 [HOTFIXES](../004-HOTFIXES/FEATURE.md).

@@ -66,6 +66,8 @@ reuse through `xmux`. Build tag: `with_xhttp`.
 - [119 query string in `path`](../TASKS/119-XHTTP_PATH_QUERY/SPEC.md) — a `?query` in `path` is split off as Xray does, so Cloudflare Worker relays receive their parameters instead of a 502.
 - [141 packet-up pipeline](../TASKS/141-XHTTP_PACKET_UP_PIPELINE/SPEC.md) — `packet-up` no longer waits for the answer to each upload POST before the next write and batches small writes, as Xray does.
 - [142 client audit](../TASKS/142-XHTTP_CLIENT_AUDIT/SPEC.md) — an inspection of the client against Xray that found and fixed six discrepancies.
+- [213 XHTTP padding of X](../TASKS/213-XHTTP_PADDING_X/SPEC.md) — servers that check the character of the padding answered `400` to our zeros; the padding and the `Referer` that carries it are now as in Xray. Checked by tests; not on the live server.
+- [216 an answer in the middle of an upload](../TASKS/216-XHTTP_UPLOAD_409/SPEC.md) — a site that refused a large upload and closed lost its answer; now it comes whole. Checked on a stand with an Xray server and a server that answers `409`.
 
 ### [003 AWG](003-AWG/FEATURE.md)
 
@@ -86,6 +88,8 @@ client parity with amneziawg-go v3.1 (16 of 16 AWG2 parameters and 9 AWG3 keys) 
 - [101 GSO retry log noise](../TASKS/101-WG_HANDSHAKE_GSO_RETRY_LOG_NOISE/SPEC.md) — the handshake paths no longer log a frightening ERROR when the bind has already resent the packet without GSO.
 - [112 Tailscale direct-path send headroom](../TASKS/112-TAILSCALE_DIRECT_PATH_SEND_HEADROOM/SPEC.md) — the AWG graft removed the 8-byte headroom that Tailscale needs on the direct UDP path, so peers were visible but unreachable; the headroom is back.
 - [153 AWG masquerade over detour](../TASKS/153-AWG_MASQUERADE_OVER_DETOUR/SPEC.md) — an AWG endpoint with `ip=quic` through a `detour` to VLESS on Xray did not come up, because Xray's QUIC sniffer sent the whole association to the decoy's SNI.
+- [209 the counter `<c>`](../TASKS/209-AWG_COUNTER_TAG/SPEC.md) — the tag of AmneziaWG 1.5 that amneziawg-go dropped and live subscriptions still have; a node with it loads now.
+- [207 bad AWG parameters are found by `check`](../TASKS/207-AWG_CHECK_AT_BUILD/SPEC.md) — one server with an unknown tag in `i1`–`i5` passed `sing-box check` and then stopped the whole core at the start; the check now names the node and the field.
 
 ### [006 OBSERVABILITY](006-OBSERVABILITY/FEATURE.md)
 
@@ -141,6 +145,7 @@ drain and heat, RSS down 31 %. Build tag: `with_lx_idle_suspend` (mobile builds 
 - [098 `lx` root config block](../TASKS/098-LX_ROOT_CONFIG_BLOCK/SPEC.md) — a root `lx` block holds all global fork knobs by subsystem: `lx.wg`, `lx.masque`, `lx.naive`.
 - [106 WG endpoint toggle](../TASKS/106-WG_ENDPOINT_TOGGLE/SPEC.md) — turning a WG or AWG endpoint off and on by hand over gRPC `SetEndpointEnabled`; off puts it to sleep and rejects dials.
 - [158 WG queued packet buffers](../TASKS/158-WG_QUEUED_PACKET_BUFFERS/SPEC.md) — `lx.wg.buffers` sets how many 64 KB receive buffers a tunnel holds: 16.4 MB per tunnel by default, 1 MB at `read_datagram_count: 8`.
+- [210 the lower node of a WG chain](../TASKS/210-WG_CHAIN_LOWER_NODE_SLEEP/SPEC.md) — a WG or AWG node does not fall asleep while another WG or AWG node is awake over it: the first site after a silence hung for about 15 s.
 
 ### [009 MASQUE_WARP](009-MASQUE_WARP/FEATURE.md)
 
@@ -218,6 +223,7 @@ and host telemetry. Build tag: `with_lxd`.
 - [181 owner of Taildrop files](../TASKS/181-LXD_TAILDROP_FILE_OWNER/SPEC.md) — files received over Taildrop belong to `tailscale.taildrop_owner` (`nobody` by default), not to root.
 - [182 core close deadline](../TASKS/182-LXD_CORE_CLOSE_DEADLINE/SPEC.md) — a close of the core that does not return ends the daemon after the watchdog's report, at the latest 31 s; the init system restarts it with the last good config.
 - [183 foreign folders](../TASKS/183-LXD_FOREIGN_DIRS/SPEC.md) — a function whose folder another user can write is skipped with a `WARN` and an entry in `/admin/info.path_problems`.
+- [208 owner of the data on Windows](../TASKS/208-LXD_WINDOWS_DATA_OWNER/SPEC.md) — the first service command started from Git Bash left `logs\` to the account itself, and the launcher did not start the core; the folders belong to Administrators from the first run.
 
 ### [015 CHAIN](015-CHAIN/FEATURE.md)
 
@@ -398,6 +404,8 @@ The register of what we fix in upstream code; every patch carries the condition 
 - [198 `tools` commands through a tunnel endpoint](../TASKS/198-TOOLS_ENDPOINT_START/SPEC.md) — `tools fetch -o <tunnel endpoint>` failed with "not ready yet"; the command now brings that endpoint and its `detour` chain up and waits for the tunnel. Checked by tests and on the board against a live WARP.
 - [200 SOCKS4 outbound and UDP](../TASKS/200-SOCKS4_UDP_NETWORK/SPEC.md) — a `socks` node of version 4 or 4a said it carried UDP, so UDP sent to it failed at every dial; now a version 4 node is TCP only, and a 4a one is TCP only unless `udp_over_tcp` is on. Checked on a stand with a live SOCKS4 server.
 - [202 speed after a restart of the core](../TASKS/202-STATUS_TRAFFIC_AFTER_RESTART/SPEC.md) — after a restart or a config reload an app could show a negative speed for a moment; now the speed is counted from zero of the new core.
+- [212 IPv4 first in a WG chain](../TASKS/212-WG_CHAIN_IPV4_FIRST/SPEC.md) — a WireGuard or AmneziaWG node over another one could reach its server over IPv6, and HTTPS through the chain did not open; its handshakes now start with IPv4. Checked by tests; not on a live WARP.
+- [215 VMess cipher under TLS](../TASKS/215-VMESS_AUTO_CIPHER/SPEC.md) — `auto` turned into `zero` under TLS, and Xray servers since v26.7.11 do not accept it; now `auto` stays a real cipher. Checked against live servers.
 
 ### [005 UPSTREAM_SYNC](005-UPSTREAM_SYNC/FEATURE.md)
 
@@ -434,6 +442,7 @@ Research and design work; a negative result is a result too.
 - [024 runtime loop guard](../TASKS/024-RUNTIME_LOOP_GUARD/SPEC.md) — deferred: a detour and selector ring assembled at runtime crashes the process, and a guard in the core is not airtight, so the protection moved to the app.
 - [027 uTLS over QUIC](../TASKS/027-UTLS_OVER_QUIC/SPEC.md) — `tls.utls` over hysteria2 and tuic is blocked in three dependencies; postponed until they support it.
 - [107 MASQUE against upstream 1.15](../TASKS/107-MASQUE_UPSTREAM_1_15_COMPARISON/SPEC.md) — a comparison of our `masque` with the upstream one, with a register of defects of both and the ways to move to 1.15.
+- [214 Xray's HTTP header](../TASKS/214-TCP_HTTP_HEADER/SPEC.md) — links with `headerType=http` work without TLS as they are, with TLS and REALITY they are not supported; the form of a field for them is recorded.
 
 ### [022 SECURITY](022-SECURITY/FEATURE.md)
 

@@ -65,6 +65,8 @@ Build-tag: `with_xhttp`.
 - [119 query в `path`](../TASKS/119-XHTTP_PATH_QUERY/SPEC.ru.md) — `?query` в `path` отделяется, как у Xray, и релеи на Cloudflare Worker получают свои параметры вместо 502.
 - [141 пайплайн packet-up](../TASKS/141-XHTTP_PACKET_UP_PIPELINE/SPEC.ru.md) — `packet-up` больше не ждёт ответа на каждый upload-POST перед следующей записью и склеивает мелкие записи, как Xray.
 - [142 аудит клиента](../TASKS/142-XHTTP_CLIENT_AUDIT/SPEC.ru.md) — инспекция клиента против Xray, которая нашла и починила шесть расхождений.
+- [213 паддинг XHTTP из X](../TASKS/213-XHTTP_PADDING_X/SPEC.ru.md) — серверы, которые проверяют символ паддинга, отвечали на наши нули `400`; теперь паддинг и `Referer` с ним как у Xray. Проверено тестами, на живом сервере — нет.
+- [216 ответ посреди отправки](../TASKS/216-XHTTP_UPLOAD_409/SPEC.ru.md) — сайт, который отказал в большой загрузке и закрыл соединение, терял свой ответ; теперь он доходит целиком. Проверено на стенде с сервером Xray и с сервером, который отвечает `409`.
 
 ### [003 AWG](003-AWG/FEATURE.ru.md)
 
@@ -85,6 +87,8 @@ AmneziaWG 2.0 и 3.x: WireGuard-endpoint, чьи пакеты не похожи 
 - [101 шум в логе при повторе без GSO](../TASKS/101-WG_HANDSHAKE_GSO_RETRY_LOG_NOISE/SPEC.ru.md) — пути хендшейка больше не пишут пугающий ERROR, когда bind уже переотправил пакет без GSO.
 - [112 запас в буфере для прямого пути Tailscale](../TASKS/112-TAILSCALE_DIRECT_PATH_SEND_HEADROOM/SPEC.ru.md) — графт AWG убрал 8 байт запаса, которые нужны Tailscale на прямом UDP-пути: пиры были видны, но недостижимы; запас возвращён.
 - [153 маскировка AWG через detour](../TASKS/153-AWG_MASQUERADE_OVER_DETOUR/SPEC.ru.md) — AWG-endpoint с `ip=quic` через `detour` на VLESS у Xray не поднимался: QUIC-сниффер Xray уводил всю ассоциацию на SNI приманки.
+- [209 счётчик `<c>`](../TASKS/209-AWG_COUNTER_TAG/SPEC.ru.md) — тег AmneziaWG 1.5, который amneziawg-go убрал, а в живых подписках он остался; узел с ним теперь загружается.
+- [207 ошибки в параметрах AWG находит `check`](../TASKS/207-AWG_CHECK_AT_BUILD/SPEC.ru.md) — один сервер с незнакомым тегом в `i1`–`i5` проходил `sing-box check`, а потом останавливал всё ядро на старте; теперь проверка называет узел и поле.
 
 ### [006 OBSERVABILITY](006-OBSERVABILITY/FEATURE.ru.md)
 
@@ -139,6 +143,7 @@ endpoint'ов и счётчики срабатываний правил. Build-t
 - [098 корневой блок конфига `lx`](../TASKS/098-LX_ROOT_CONFIG_BLOCK/SPEC.ru.md) — корневой блок `lx` держит все глобальные ручки форка по подсистемам: `lx.wg`, `lx.masque`, `lx.naive`.
 - [106 тумблер WG-endpoint'а](../TASKS/106-WG_ENDPOINT_TOGGLE/SPEC.ru.md) — ручное выключение и включение WG- или AWG-endpoint'а по gRPC `SetEndpointEnabled`; выключенный спит и отвергает дайлы.
 - [158 буферы пакетов в очереди WG](../TASKS/158-WG_QUEUED_PACKET_BUFFERS/SPEC.ru.md) — `lx.wg.buffers` задаёт, сколько буферов приёма по 64 КБ держит туннель: 16,4 МБ на туннель по умолчанию, 1 МБ при `read_datagram_count: 8`.
+- [210 нижний узел цепочки WG](../TASKS/210-WG_CHAIN_LOWER_NODE_SLEEP/SPEC.ru.md) — WG- или AWG-узел не засыпает, пока над ним не спит другой WG- или AWG-узел: первый сайт после тишины висел около 15 с.
 
 ### [009 MASQUE_WARP](009-MASQUE_WARP/FEATURE.ru.md)
 
@@ -216,6 +221,7 @@ Build-tag: `with_lxd`.
 - [181 владелец файлов Taildrop](../TASKS/181-LXD_TAILDROP_FILE_OWNER/SPEC.ru.md) — файлы, принятые через Taildrop, принадлежат `tailscale.taildrop_owner` (по умолчанию `nobody`), а не root.
 - [182 срок на закрытие ядра](../TASKS/182-LXD_CORE_CLOSE_DEADLINE/SPEC.ru.md) — закрытие ядра, которое не возвращается, завершает демон после отчёта сторожа, не позже 31 с; система служб поднимает его с последним рабочим конфигом.
 - [183 чужие папки](../TASKS/183-LXD_FOREIGN_DIRS/SPEC.ru.md) — функция, в чью папку может писать другой пользователь, пропускается с `WARN` и записью в `/admin/info.path_problems`.
+- [208 владелец данных на Windows](../TASKS/208-LXD_WINDOWS_DATA_OWNER/SPEC.ru.md) — первая команда службы из Git Bash оставляла `logs\` самой учётной записи, и лаунчер не запускал ядро; теперь папки с первого запуска принадлежат Administrators.
 
 ### [015 CHAIN](015-CHAIN/FEATURE.ru.md)
 
@@ -392,6 +398,8 @@ Build-tag: `with_lx_impair`.
 - [198 команды `tools` через туннельный endpoint](../TASKS/198-TOOLS_ENDPOINT_START/SPEC.ru.md) — `tools fetch -o <туннельный endpoint>` падал с «not ready yet»; теперь команда поднимает этот endpoint и его цепочку `detour` и ждёт туннель. Проверено тестами и на плате с живым WARP.
 - [200 outbound SOCKS4 и UDP](../TASKS/200-SOCKS4_UDP_NETWORK/SPEC.ru.md) — узел `socks` версии 4 или 4a сообщал, что несёт UDP, и UDP на него падал при каждом соединении; теперь узел версии 4 только TCP, а узел 4a только TCP, пока не включён `udp_over_tcp`. Проверено на стенде с живым SOCKS4-сервером.
 - [202 скорость после перезапуска ядра](../TASKS/202-STATUS_TRAFFIC_AFTER_RESTART/SPEC.ru.md) — после перезапуска или перезагрузки конфига приложение могло на миг показать отрицательную скорость; теперь она считается от нуля нового ядра.
+- [212 сначала IPv4 в цепочке WG](../TASKS/212-WG_CHAIN_IPV4_FIRST/SPEC.ru.md) — узел WireGuard или AmneziaWG поверх другого мог выйти на свой сервер по IPv6, и HTTPS через цепочку не открывался; теперь его рукопожатия начинаются с IPv4. Проверено тестами, на живом WARP — нет.
+- [215 шифр VMess под TLS](../TASKS/215-VMESS_AUTO_CIPHER/SPEC.ru.md) — `auto` под TLS превращался в `zero`, а серверы Xray начиная с v26.7.11 его не принимают; теперь `auto` остаётся настоящим шифром. Проверено на живых серверах.
 
 ### [005 UPSTREAM_SYNC](005-UPSTREAM_SYNC/FEATURE.ru.md)
 
@@ -428,6 +436,7 @@ Watchlist нашей дельты против апстрима (DROP / REWORK /
 - [024 guard от колец в рантайме](../TASKS/024-RUNTIME_LOOP_GUARD/SPEC.ru.md) — отложена: кольцо detour и selector, собранное в рантайме, роняет процесс, а guard в ядре негерметичен, поэтому защита ушла в приложение.
 - [027 uTLS поверх QUIC](../TASKS/027-UTLS_OVER_QUIC/SPEC.ru.md) — `tls.utls` поверх hysteria2 и tuic блокируется в трёх зависимостях; отложено до их поддержки.
 - [107 MASQUE против апстрима 1.15](../TASKS/107-MASQUE_UPSTREAM_1_15_COMPARISON/SPEC.ru.md) — сравнение нашего `masque` с апстримным, реестр дефектов обеих реализаций и пути перехода на 1.15.
+- [214 HTTP-заголовок Xray](../TASKS/214-TCP_HTTP_HEADER/SPEC.ru.md) — ссылки с `headerType=http` без TLS работают и так, с TLS и REALITY не поддержаны; форма поля для них записана.
 
 ### [022 SECURITY](022-SECURITY/FEATURE.ru.md)
 
